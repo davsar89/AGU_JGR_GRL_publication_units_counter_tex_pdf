@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+tmp/
+
+# Local validation papers may be copyrighted. Never commit them.
+example/*.pdf

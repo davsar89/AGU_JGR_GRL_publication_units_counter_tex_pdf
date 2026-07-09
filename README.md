@@ -1,93 +1,112 @@
-# agu_pu.py — AGU publication-unit (PU) estimator
+# AGU publication-unit estimator
 
-Estimate the number of **publication units (PUs)** for an AGU manuscript
-(Geophysical Research Letters / JGR family) directly from its LaTeX source or PDF.
+`agu_pu.py` estimates publication units (PU) for AGU manuscripts, including
+Geophysical Research Letters and the Journal of Geophysical Research family.
 
+```text
+PU = counted words / 500 + figures + tables
 ```
-PU = (word count / 500) + (number of figures) + (number of tables)
-```
 
-where **1 PU = 500 words, or 1 figure, or 1 table**.
+The policy constants follow AGU's current
+[publication guidance](https://www.agu.org/publications/authors/journals/publication-fees):
 
-## What is counted vs. excluded
-
-**Counted** (toward the word total)
-- Abstract
-- Main text
-- In-text citations (each key ≈ a couple of words)
-- Equations (each math span = 1 word by default)
-- Figure and table **captions**
-- Appendices
-
-**Excluded**
-- Title, author list, affiliations
-- Plain Language Summary
-- Key Points and keywords
-- Text **inside** tables (the caption is still counted)
-- Open Research / Data Availability
-- References (bibliography)
-
-## Journal targets (`--journal`)
-
-| Value        | Journal                     | Limit                     |
-|--------------|-----------------------------|---------------------------|
-| `grl`        | Geophysical Research Letters | 12 PU — **hard cap**      |
-| `jgr`        | JGR / most AGU journals      | 25 PU — excess-length fee |
-| `commentary` | AGU Commentary               | 6 PU — hard cap           |
-| `frontier`   | GRL Frontier article         | 19 PU — hard cap          |
-
-`grl` is the default.
+- Count abstract, manuscript text and citations, acknowledgments, figure/table
+  captions, appendices, and equations (one word each).
+- Exclude title metadata, key points, keywords, Plain Language Summary, table
+  cells, Open Research/Data Availability, references, and supporting information.
+- GRL Research Letters have a hard maximum of 12 PU.
+- JGR research articles use 25 PU as the overlength threshold. Whether a fee is
+  charged depends on the journal and Open Access status; this script does not
+  infer fees.
 
 ## Requirements
 
-- **Python 3** — no third-party packages needed for `.tex` input.
-- For `.pdf` input the script uses whichever of these is available, in order:
-  **PyMuPDF** (`pip install pymupdf`), **pdfminer.six**, or the `pdftotext` command.
+- Python 3.10 or newer.
+- LaTeX input has no third-party runtime dependency.
+- PDF input requires PyMuPDF:
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+PDF processing is fully offline. It does not upload the paper or query a DOI.
 
 ## Usage
 
-A worked example, `dummy_grl.tex` / `dummy_grl.pdf` (a synthetic GRL manuscript),
-is included so the commands below are copy-pasteable:
-
-```bash
-python agu_pu.py dummy_grl.tex              # accurate count from LaTeX source
-python agu_pu.py dummy_grl.tex --journal jgr
-python agu_pu.py dummy_grl.tex --verbose    # show cleaned-text preview + eq/cite tallies
-
-python agu_pu.py dummy_grl.pdf              # a sibling .tex exists -> it is used automatically
-python agu_pu.py dummy_grl.pdf --force-pdf  # force the (approximate) PDF text path
-
-python agu_pu.py                            # no args: pick a file from the current folder
-python agu_pu.py .                          # pick a file from a directory
+```powershell
+python agu_pu.py paper.tex
+python agu_pu.py paper.tex --journal jgr
+python agu_pu.py paper.pdf --force-pdf --journal jgr
+python agu_pu.py paper.pdf --words 9500 --figures 10 --tables 0
+python agu_pu.py .
 ```
 
-Handy options:
+If a PDF has a sibling `.tex`, the LaTeX source is used unless `--force-pdf` is
+given. The publication-unit calculation itself is journal-independent;
+`--journal` selects only the limit or threshold used for the final status.
 
-| Option              | Effect                                                        |
-|---------------------|--------------------------------------------------------------|
-| `--figures N` / `--tables N` | override the auto-detected float counts             |
-| `--words-per-cite N`| estimated words per citation key (LaTeX only; default 2)      |
-| `--words-per-eq N`  | words per equation/math span (default 1; `0` ignores equations) |
-| `--include-pls`     | include the Plain Language Summary (excluded by default)      |
-| `--force-pdf`       | don't switch to a sibling `.tex` when given a `.pdf`          |
+### Journal targets
 
-## Accuracy
+| Value | Target | Status rule |
+|---|---|---|
+| `grl` | GRL Research Letter | Inclusive hard cap of 12 PU. |
+| `jgr` | JGR research article | Reports whether the result is above the 25-PU threshold; it does not infer fees. |
+| `commentary` | AGU Commentary | Hard cap of 6 PU and no more than two figures/tables combined. |
+| `frontier` | GRL Frontier article | Hard cap of 19 PU. |
 
-- **`.tex` is exact**: the source lets the script drop the title block, Key Points,
-  Plain Language Summary, Open Research, references and in-table text precisely, and
-  identify figure/table environments exactly.
-- **`.pdf` runs slightly high**: the author block and some excluded sections can't be
-  cleanly removed from rendered text. If a `.tex` of the same name sits next to the
-  PDF, the script uses it automatically for a more accurate count.
+### Options
 
-## Included example
+| Option | Behavior |
+|---|---|
+| `--words N` | Use an authoritative manual word count. |
+| `--figures N`, `--tables N` | Override detected display-element counts. |
+| `--words-per-cite N` | Force a contribution per citation key. By default compiled `.bbl` labels are used, with a 2-4 word range for unresolved keys. |
+| `--words-per-eq N` | Set the TeX math contribution; default is one word per inline span, equation, or top-level aligned row. |
+| `--include-pls` | Include the PLS for comparison, although AGU excludes it. |
+| `--force-pdf` | Analyze the PDF even when matching LaTeX exists. |
+| `--verbose` | Show parser diagnostics. |
 
-`dummy_grl.tex` (+ compiled `dummy_grl.pdf`) is a fictional GRL manuscript built on the
-real AGU `agujournal2019` class. It deliberately contains every counted and excluded
-category above, and lands at **≈ 7.6 PU** — comfortably within the 12-PU GRL cap.
+## Accuracy and confidence
 
-Bundled alongside it:
+The LaTeX parser supports both `agujournal2019` and the current
+[`agujournal2025` template](https://github.com/AGU-Publications/agujournal2025-latex-template).
+It strips comments before expanding includes, understands both template
+metadata styles, keeps acknowledgments and appendices, and counts only active
+figure/table environments.
 
-- `agujournal2019.cls` — the AGU class, so you can recompile with `pdflatex dummy_grl.tex`.
-- `fig1_seasonal.png`, `fig2_scatter.png` — the two figures.
-- `make_figs.py` — regenerates the figures (`python make_figs.py .`); needs `numpy` + `matplotlib`.
+LaTeX still cannot expand arbitrary custom macros or conditionals. Unresolved
+citations therefore produce a word range rather than a false claim of exactness.
+
+The PDF parser uses coordinates, columns, font information, image rectangles,
+and table detection. For published AGU/Wiley layouts it separates first-page
+sidebars, running headers, figure artwork, references, acknowledgments, and
+appendices. PDF font encoding and formula fragmentation still introduce small
+uncertainty, which is shown as a PU range. If that range crosses a journal limit,
+the script reports `UNCERTAIN` instead of declaring the paper within or over.
+
+PDF confidence levels have the following meaning:
+
+- `HIGH`: a published AGU layout, Abstract column, and References boundary were
+  recognized.
+- `MEDIUM`: an AGU draft-manuscript layout was recognized, but its wider
+  uncertainty is retained.
+- `LOW`: the layout was not recognized; use manual counts or LaTeX source for a
+  submission decision.
+
+For a threshold-critical submission, use the LaTeX source or enter the word
+count supplied by the submission system with `--words`.
+
+## Included validation material
+
+The tracked synthetic manuscript, `dummy_grl.tex`, exercises all major counted
+and excluded categories and currently estimates to about 7.66 PU.
+
+Copyrighted validation papers may be placed locally under `example/`. PDFs in
+that directory are ignored by Git and must not be committed or redistributed.
+Optional integration tests skip cleanly when no local PDF fixture is present.
+
+Run all tests with:
+
+```powershell
+python -m unittest discover -s tests -v
+```
