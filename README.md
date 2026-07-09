@@ -84,5 +84,10 @@ Handy options:
 
 `dummy_grl.tex` (+ compiled `dummy_grl.pdf`) is a fictional GRL manuscript built on the
 real AGU `agujournal2019` class. It deliberately contains every counted and excluded
-category above, and lands at **≈ 7.6 PU** — comfortably within the 12-PU GRL cap. The
-bundled `agujournal2019.cls` lets you recompile it with `pdflatex dummy_grl.tex`.
+category above, and lands at **≈ 7.6 PU** — comfortably within the 12-PU GRL cap.
+
+Bundled alongside it:
+
+- `agujournal2019.cls` — the AGU class, so you can recompile with `pdflatex dummy_grl.tex`.
+- `fig1_seasonal.png`, `fig2_scatter.png` — the two figures.
+- `make_figs.py` — regenerates the figures (`python make_figs.py .`); needs `numpy` + `matplotlib`.

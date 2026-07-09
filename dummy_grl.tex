@@ -13,8 +13,10 @@
 %   EXCLUDED : title / authors / affiliations, Plain Language Summary,
 %              Key Points, in-table (tabular) text, Open Research, references.
 %
-% Self-contained: needs only agujournal2019.cls (bundled). No bibtex/.bib pass
-% is required because the references are given inline as a thebibliography block.
+% To compile it needs agujournal2019.cls (bundled) and the two figure images
+% fig1_seasonal.png and fig2_scatter.png (bundled; regenerate with make_figs.py).
+% No bibtex/.bib pass is required: the references are given inline as a
+% thebibliography block.
 % ============================================================================
 \documentclass[draft]{agujournal2019}
 \usepackage{amsmath, amssymb, graphicx}
@@ -245,10 +247,7 @@ the calibrated model skill essentially unchanged.
 
 \begin{figure}[htbp]
 \centering
-\framebox{\parbox[c][6cm][c]{0.8\textwidth}{\centering\itshape [Placeholder
-figure. Mean seasonal cycles of the cross-shore SST-gradient index and the
-alongshore wind stress, each normalised by its annual maximum, with shading
-denoting the interpentad spread.]}}
+\includegraphics[width=0.9\textwidth]{fig1_seasonal.png}
 \caption{Mean seasonal cycles of the SST-gradient index $\mathcal{I}$ (solid) and
 the alongshore wind stress $\tau_y$ (dashed), averaged over 2001--2020. The two
 curves are nearly in phase and their seasonal correlation exceeds 0.9, confirming
@@ -258,10 +257,7 @@ that at seasonal scales the index tracks wind-driven divergence.}
 
 \begin{figure}[htbp]
 \centering
-\framebox{\parbox[c][6cm][c]{0.8\textwidth}{\centering\itshape [Placeholder
-figure. Scatter of the detrended annual-mean index against annual-mean wind
-stress, coloured by the domain-mean SST anomaly, with the cool-year regression
-line overlaid.]}}
+\includegraphics[width=0.68\textwidth]{fig2_scatter.png}
 \caption{Detrended annual-mean SST-gradient index versus annual-mean alongshore
 wind stress. Cool years follow a tight linear relationship, whereas warm years
 lie systematically below it, showing that the surface index underestimates
