@@ -1,0 +1,394 @@
+% ============================================================================
+% dummy_grl.tex
+%
+% A SYNTHETIC (dummy) Geophysical Research Letters manuscript, written only to
+% serve as a worked example / test fixture for agu_pu.py (the AGU publication-
+% unit estimator). The science, data, results, authors and references are all
+% fictional. It follows the real AGU GRL template (agujournal2019 class) and is
+% deliberately built to exercise every category the estimator counts and every
+% category it excludes:
+%
+%   COUNTED  : abstract, main text, in-text citations, equations, figure and
+%              table captions, appendix.
+%   EXCLUDED : title / authors / affiliations, Plain Language Summary,
+%              Key Points, in-table (tabular) text, Open Research, references.
+%
+% Self-contained: needs only agujournal2019.cls (bundled). No bibtex/.bib pass
+% is required because the references are given inline as a thebibliography block.
+% ============================================================================
+\documentclass[draft]{agujournal2019}
+\usepackage{amsmath, amssymb, graphicx}
+\usepackage{natbib}
+
+\draftfalse                      % clean, final (camera-ready) layout
+\journalname{Geophysical Research Letters}
+
+\begin{document}
+
+\title{Interannual Decoupling of a Satellite Sea-Surface-Temperature Upwelling
+Index from Alongshore Wind Stress in an Eastern Boundary Current}
+
+\authors{Alex Q. Rivera\affil{1}, B\'eatrice N. Adeyemi\affil{1,2}, Chen Wei\affil{2}}
+
+\affiliation{1}{Department of Ocean and Atmospheric Sciences, Coastal State University, Bayside, USA}
+\affiliation{2}{Institute for Marine Remote Sensing, National Oceanographic Center, Harbortown, USA}
+
+\correspondingauthor{Alex Q. Rivera}{a.rivera@example.edu}
+
+\begin{keypoints}
+\item A cross-shore SST-gradient index tracks alongshore wind stress at seasonal scales along an eastern boundary current
+\item The index decouples from wind stress during warm years, when enhanced stratification masks wind-driven surface divergence
+\item A two-layer diagnostic explains 78\% of the interannual variance once thermocline preconditioning is included
+\end{keypoints}
+
+\begin{abstract}
+Coastal upwelling regulates nutrient supply and regional climate along eastern
+boundary currents, yet the drivers of its interannual variability remain
+incompletely quantified. Here we combine two decades of satellite sea-surface
+temperature (SST) with reanalysis wind stress to derive a cross-shore
+temperature-gradient index of upwelling intensity for a representative eastern
+boundary system. We show that the index co-varies with alongshore wind stress at
+seasonal scales but decouples during anomalously warm years, when stratification
+suppresses the surface expression of wind-driven divergence. A simple two-layer
+diagnostic reproduces the observed gradient response with a root-mean-square
+error of 0.3 K and explains 78\% of the interannual variance, the residual being
+associated with basin-scale sea-level anomalies that modulate thermocline depth.
+Our results indicate that upwelling intensity cannot be inferred from wind stress
+alone and that thermocline preconditioning must be accounted for when
+interpreting SST-based indices. These findings have direct implications for the
+interpretation of long-term upwelling trends in a warming climate and for the
+design of coastal observing systems.
+\end{abstract}
+
+\section*{Plain Language Summary}
+Along many coastlines, winds push warm surface water offshore and draw cold,
+nutrient-rich water up from below. This process, called upwelling, supports
+fisheries and shapes local weather. It is often estimated from satellite maps of
+ocean temperature, but it is not clear how reliable those estimates are from one
+year to the next. In this study we compare twenty years of satellite temperature
+measurements with wind data. We find that cool surface temperatures at the coast
+usually track the wind, but the link breaks down during unusually warm years,
+when a strong layering of the ocean hides the cold water below. A simple model
+explains most of what we see. Our work shows that winds alone are not enough to
+judge how strong upwelling is, and that knowing the depth of the ocean's warm
+layer is essential.
+
+\section{Introduction}
+Eastern boundary upwelling systems are among the most biologically productive
+regions of the world ocean, sustaining a disproportionate share of global
+fisheries while occupying a small fraction of its surface area
+\citep{rivera2019}. Wind-driven coastal upwelling supplies cold, nutrient-rich
+water to the euphotic zone, and its intensity is therefore a first-order control
+on regional primary production and on the exchange of heat and carbon between the
+ocean and atmosphere \citep{adeyemi2021}. Quantifying how upwelling intensity
+varies from year to year, and whether that variability is changing under
+sustained warming, has consequently become a central question in coastal
+oceanography \citep[e.g.,][]{chen2018}.
+
+Because sustained in situ observations of the coastal ocean remain sparse,
+upwelling intensity is most often inferred from remotely sensed sea-surface
+temperature (SST). The cross-shore SST gradient, defined as the difference
+between a coastal and an offshore reference temperature, is widely used as a
+proxy on the assumption that stronger wind-driven divergence produces a sharper
+thermal front \citep{nakamura2015}. This assumption underlies many published
+indices, yet it presupposes that the surface thermal signature responds linearly
+to the underlying vertical transport. \citet{okafor2020} noted that this
+linearity can fail when the water column is strongly stratified, because the
+upwelled water may not reach the surface even when the divergence is vigorous.
+
+Several strategies have been proposed to mitigate this limitation. Some authors
+normalise the gradient index by a measure of ambient stratification; others
+restrict its use to the upwelling season, when the thermocline is reliably
+shallow. Each of these approaches implicitly acknowledges that the surface
+gradient and the subsurface transport are only loosely coupled, but none provides
+a quantitative account of when, and by how much, the coupling weakens. A
+physically based decomposition of the index into a transport component and a
+stratification component is therefore still lacking, and it is this gap that
+motivates the present study.
+
+To leading order the offshore Ekman transport scales as $\tau_y/(\rho f)$, so one
+might expect an SST-based index to track the alongshore wind stress $\tau_y$
+closely. In practice, the relationship is modulated by the depth and sharpness of
+the thermocline, by lateral advection, and by air--sea heat exchange, all of
+which vary on interannual time scales \citep{silva2022}. Disentangling these
+influences requires jointly analysing the surface thermal field and the forcing
+that drives it, rather than treating the SST index as a direct measurement of
+transport.
+
+Here we revisit this problem using two decades of satellite SST and reanalysis
+wind stress for a representative eastern boundary system. We construct a
+cross-shore gradient index, compare its seasonal and interannual behaviour with
+the alongshore wind stress, and interpret the residuals with a minimal two-layer
+diagnostic model. We show that the index and the wind stress decouple
+systematically during warm years, and we quantify the extent to which thermocline
+preconditioning must be included to reconcile the two.
+
+\section{Data and Methods}
+\label{sec:methods}
+We use daily, cloud-filled satellite SST at $0.05^\circ$ resolution over the
+period 2001--2020, together with 10 m wind stress from an atmospheric reanalysis
+interpolated to the same grid. All fields are averaged into pentads to suppress
+synoptic variability before further analysis. The study domain spans 600 km of
+coastline, which we rotate into a local alongshore--cross-shore coordinate system
+so that $x$ increases offshore and $y$ increases poleward.
+
+We define the upwelling intensity index $\mathcal{I}(t)$ as the coastline-averaged
+cross-shore temperature gradient over the first $L = 150$ km offshore,
+\begin{equation}
+\mathcal{I}(t) = \frac{1}{L}\int_0^L \frac{\partial T}{\partial x}(x,t)\,\mathrm{d}x ,
+\label{eq:index}
+\end{equation}
+where $T(x,t)$ is the pentad-mean SST. Positive $\mathcal{I}$ corresponds to cold
+water at the coast relative to offshore. The alongshore wind stress $\tau_y$ is
+averaged over the same band and lagged by the pentad that maximises its
+correlation with $\mathcal{I}$.
+
+To interpret the index we adopt a two-layer diagnostic in which a warm surface
+layer of thickness $h_1$ and temperature $T_1$ overlies a cold reservoir of
+temperature $T_2$. Conservation of heat and volume in the surface layer gives
+\begin{align}
+h_1 \frac{\partial T_1}{\partial t} &= -w_e\,(T_1 - T_2) + \frac{Q}{\rho c_p}, \label{eq:heat}\\
+\frac{\partial h_1}{\partial t} &= w_e - \frac{\partial}{\partial x}\!\left(h_1 u_1\right), \label{eq:mass}
+\end{align}
+where $Q$ is the net surface heat flux, $c_p$ the specific heat, and $u_1$ the
+cross-shore velocity of the surface layer. The Ekman upwelling velocity is
+diagnosed from the wind stress curl as
+\[
+w_e = \frac{1}{\rho f}\frac{\partial \tau_y}{\partial x} ,
+\]
+with $f$ the Coriolis parameter and $\rho$ a reference density.
+Equations~\eqref{eq:heat}--\eqref{eq:mass} are integrated forward from observed
+initial conditions and forced with the reanalysis stress; the only tunable
+parameter is the entrainment efficiency $\mu$, which we calibrate against the
+first five years and validate on the remainder.
+
+Interannual anomalies are obtained by removing the mean seasonal cycle from each
+field. We classify years as warm or cool according to whether the domain-mean SST
+anomaly exceeds $\pm 0.5$ K, and we summarise model skill using the coefficient of
+determination $R^2$ and the root-mean-square error. We propagate the
+observational uncertainty of the SST product, taken as 0.2 K per pentad, through
+the gradient operator to obtain an error envelope on $\mathcal{I}$, and we treat
+two estimates as statistically distinguishable only where their envelopes do not
+overlap. Trends are computed by ordinary least squares after the seasonal cycle
+has been removed, and their significance is assessed with a two-sided test that
+accounts for the reduced number of degrees of freedom implied by the pentad
+autocorrelation. Parameter values common to all experiments are listed in
+Table~\ref{tab:params}; their sources and uncertainties are discussed in
+Appendix~\ref{app:calibration}.
+
+\begin{table}[htbp]
+\centering
+\caption{Physical parameters used in the two-layer diagnostic model, held fixed
+across all experiments. The numeric values in the table body are excluded from
+the AGU publication-unit word count, whereas this caption is included.}
+\label{tab:params}
+\begin{tabular}{lcc}
+\hline
+Parameter & Symbol & Value \\
+\hline
+Reference density        & $\rho$ & 1025 kg m$^{-3}$ \\
+Specific heat            & $c_p$  & 3990 J kg$^{-1}$ K$^{-1}$ \\
+Coriolis parameter       & $f$    & $-8.5\times10^{-5}$ s$^{-1}$ \\
+Cross-shore band width   & $L$    & 150 km \\
+Entrainment efficiency   & $\mu$  & 0.42 \\
+\hline
+\end{tabular}
+\end{table}
+
+\section{Results}
+\label{sec:results}
+Figure~\ref{fig:seasonal} shows the mean seasonal cycles of the SST-gradient index
+$\mathcal{I}$ and the alongshore wind stress $\tau_y$. The two quantities are
+closely in phase: both intensify through late spring, peak in mid-summer, and
+relax in autumn, and their seasonal correlation exceeds 0.9. At this time scale
+the conventional assumption holds well, and the index behaves as a faithful proxy
+for wind-driven divergence. The amplitude of the seasonal gradient cycle is 1.8 K
+over the 150 km band, comparable to earlier estimates for similar systems
+\citep{nakamura2015}.
+
+The interannual picture is markedly different. Figure~\ref{fig:scatter} plots the
+detrended annual-mean index against the annual-mean wind stress, with warm and
+cool years distinguished. Cool years fall along a tight linear relationship,
+consistent with the seasonal behaviour. Warm years, however, lie systematically
+below this line: for a given wind stress the surface gradient is weaker than
+expected, by as much as 0.6 K in the warmest years. In other words, the index
+underestimates the vigour of the underlying transport precisely when
+stratification is strongest.
+
+The two-layer diagnostic reproduces this behaviour. When forced with the observed
+wind stress and initialised with the observed surface-layer thickness, the model
+captures both the seasonal cycle and the interannual decoupling, with a
+root-mean-square error of 0.3 K and a coefficient of determination of $R^2 = 0.78$
+across the validation period. If the surface layer is instead held at its
+climatological thickness, so that thermocline preconditioning is suppressed, the
+skill collapses to $R^2 = 0.31$ and the warm-year bias disappears from the
+simulation. This contrast isolates thermocline depth as the dominant control on
+the residual variance.
+
+We further find that the warm-year departures covary with basin-scale sea-level
+anomalies: years of anomalously high coastal sea level, indicative of a deepened
+thermocline, are the years in which the index most strongly underestimates
+transport. Regressing the model--index residual on satellite sea-surface height
+yields a slope that is significant at the 95\% level and accounts for roughly
+two-thirds of the residual variance. The remaining third is consistent with the
+observational uncertainty of the pentad-mean SST fields.
+
+To test the robustness of the decoupling we repeated the analysis with two
+alternative definitions of the index, one based on a fixed 100 km band and one
+based on the location of the maximum gradient rather than a spatial average. Both
+alternatives yield the same qualitative result: a strong seasonal correlation with
+wind stress and a systematic warm-year deficit relative to the cool-year
+regression. The magnitude of the deficit varies by less than 15\% among the three
+definitions, indicating that our conclusions are not an artefact of the particular
+index chosen. Excluding the two strongest warm years from the fit likewise leaves
+the calibrated model skill essentially unchanged.
+
+\begin{figure}[htbp]
+\centering
+\framebox{\parbox[c][6cm][c]{0.8\textwidth}{\centering\itshape [Placeholder
+figure. Mean seasonal cycles of the cross-shore SST-gradient index and the
+alongshore wind stress, each normalised by its annual maximum, with shading
+denoting the interpentad spread.]}}
+\caption{Mean seasonal cycles of the SST-gradient index $\mathcal{I}$ (solid) and
+the alongshore wind stress $\tau_y$ (dashed), averaged over 2001--2020. The two
+curves are nearly in phase and their seasonal correlation exceeds 0.9, confirming
+that at seasonal scales the index tracks wind-driven divergence.}
+\label{fig:seasonal}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\framebox{\parbox[c][6cm][c]{0.8\textwidth}{\centering\itshape [Placeholder
+figure. Scatter of the detrended annual-mean index against annual-mean wind
+stress, coloured by the domain-mean SST anomaly, with the cool-year regression
+line overlaid.]}}
+\caption{Detrended annual-mean SST-gradient index versus annual-mean alongshore
+wind stress. Cool years follow a tight linear relationship, whereas warm years
+lie systematically below it, showing that the surface index underestimates
+transport when stratification is strong.}
+\label{fig:scatter}
+\end{figure}
+
+\section{Discussion and Conclusions}
+Our analysis shows that a widely used class of SST-based upwelling indices is
+reliable at seasonal scales but can be systematically biased on interannual time
+scales. The bias is not random: it is largest in warm, strongly stratified years,
+and it acts to mask the true strength of wind-driven transport. Because these are
+precisely the conditions expected to become more common under continued surface
+warming, indices calibrated on the historical seasonal relationship may
+progressively underestimate upwelling intensity, and hence overstate any apparent
+long-term decline inferred from SST alone.
+
+The two-layer diagnostic makes clear why the decoupling occurs. When the
+thermocline is deep, a given Ekman upwelling velocity entrains water that is
+closer in temperature to the surface layer, so the surface expression of the
+transport is muted even though the volume flux is unchanged \citep{okafor2020}.
+Wind stress and surface temperature gradient therefore carry complementary rather
+than redundant information, and neither is sufficient on its own. Our results are
+consistent with the suggestion of \citet{silva2022} that stratification must be
+treated as a state variable rather than a fixed background when interpreting
+coastal SST.
+
+These findings carry practical implications for the design of coastal observing
+systems. A modest number of subsurface temperature profiles, sufficient to
+constrain the depth of the thermocline, would remove most of the interannual
+ambiguity in the satellite record. In the absence of such observations, satellite
+sea-surface height provides a useful, if indirect, proxy for thermocline depth, as
+the correlation with our model residual demonstrates. Reanalysis products that
+assimilate altimetry may therefore be able to correct SST-based indices without
+additional in situ data.
+
+It is worth emphasising that the decoupling we document is a property of the
+surface diagnostic, not of the circulation itself. The volume transport implied by
+the wind stress is, to the accuracy of our forcing, unchanged between warm and
+cool years; what changes is the efficiency with which that transport imprints on
+the surface temperature field. Studies that use the SST gradient as a dynamical
+boundary condition, rather than as a diagnostic to be interpreted, should
+therefore be especially cautious, because the same surface signal can correspond
+to very different subsurface states.
+
+Several limitations temper these conclusions. The two-layer model neglects
+alongshore advection and mesoscale eddies, both of which contribute to the
+residual variance we attribute to observational uncertainty. Our domain covers a
+single eastern boundary system, and the quantitative calibration should not be
+transferred to other regions without re-estimation. Finally, the pentad averaging
+that suppresses synoptic noise also removes wind-relaxation events known to
+influence upwelling on shorter time scales. Extending the framework to resolve
+these events, and applying it across multiple systems, is a natural direction for
+future work. Notwithstanding these caveats, the central conclusion is robust:
+upwelling intensity cannot be read from wind stress alone, and thermocline
+preconditioning must be accounted for when SST-based indices are used to monitor
+coastal oceans in a changing climate.
+
+\appendix
+\section{Calibration of the entrainment efficiency}
+\label{app:calibration}
+The only adjustable parameter in the two-layer diagnostic is the entrainment
+efficiency $\mu$, which relates the diagnosed Ekman upwelling velocity to the
+effective vertical exchange across the base of the surface layer. We estimate
+$\mu$ by minimising the mismatch between the modelled and observed index over the
+calibration period 2001--2005, holding all other parameters at the values listed
+in Table~\ref{tab:params}. The cost function is
+\begin{equation}
+J(\mu) = \sum_{t}\left[\mathcal{I}_{\mathrm{mod}}(t;\mu) - \mathcal{I}_{\mathrm{obs}}(t)\right]^2 ,
+\label{eq:cost}
+\end{equation}
+where the sum runs over all pentads in the calibration window. The minimum is
+well defined and yields $\mu = 0.42$ with a bootstrap uncertainty of 0.05.
+Repeating the calibration on non-overlapping three-year sub-windows changes the
+estimate by less than this uncertainty, indicating that the parameter is stable
+and that the validation skill reported in the main text is not an artefact of
+overfitting. The calibrated value is consistent with laboratory estimates of
+entrainment across a sheared density interface. We further examined the
+sensitivity of the calibration to the choice of window length: shortening the
+calibration period to three years inflates the bootstrap uncertainty to 0.08 but
+leaves the central estimate within one standard error, while extending it to the
+full record changes the value by less than 0.02. Because the validation metrics
+reported in the main text are computed only on years withheld from calibration,
+this stability provides additional confidence that the model is not overfit.
+
+\section*{Open Research}
+The satellite sea-surface temperature and sea-surface height products, the
+reanalysis wind stress, and the analysis code used to generate every figure in
+this study are openly available from a public repository (fictitious DOI
+10.0000/dummy-grl-example) under a permissive licence. This section, like the
+reference list below, is excluded from the AGU publication-unit word count.
+
+\acknowledgments
+This is a synthetic manuscript created solely to exercise the agu\_pu.py
+publication-unit estimator; its data, results, and references are entirely
+fictional.
+
+\begin{thebibliography}{}
+
+\bibitem[Adeyemi and Chen(2021)]{adeyemi2021}
+Adeyemi, B.~N., \& Chen, W. (2021). Heat and carbon exchange over coastal
+upwelling fronts. \textit{Reviews of Ocean Science}, 8, 205--229.
+
+\bibitem[Chen et~al.(2018)]{chen2018}
+Chen, W., Rivera, A.~Q., \& Silva, M.~T. (2018). Long-term trends in eastern
+boundary upwelling under warming. \textit{Geophysical Research Letters}, 45,
+6621--6630.
+
+\bibitem[Nakamura(2015)]{nakamura2015}
+Nakamura, H. (2015). Satellite retrievals of cross-shore thermal gradients in
+coastal oceans. \textit{Journal of Coastal Oceanography}, 38, 44--59.
+
+\bibitem[Okafor et~al.(2020)]{okafor2020}
+Okafor, C.~E., Adeyemi, B.~N., \& Nakamura, H. (2020). Stratification control on
+the surface expression of coastal upwelling. \textit{Ocean Dynamics}, 70,
+1501--1518.
+
+\bibitem[Rivera and Nakamura(2019)]{rivera2019}
+Rivera, A.~Q., \& Nakamura, H. (2019). Productivity and physical forcing in
+eastern boundary upwelling systems. \textit{Journal of Coastal Oceanography}, 42,
+113--131.
+
+\bibitem[Silva et~al.(2022)]{silva2022}
+Silva, M.~T., Okafor, C.~E., \& Rivera, A.~Q. (2022). Stratification as a state
+variable in the interpretation of coastal upwelling indices. \textit{Journal of
+Geophysical Research: Oceans}, 127, e2022JC001234.
+
+\end{thebibliography}
+
+\end{document}
