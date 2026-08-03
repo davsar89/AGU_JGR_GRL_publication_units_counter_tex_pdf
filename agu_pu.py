@@ -5,10 +5,21 @@ AGU uses::
 
     PU = counted words / 500 + figures + tables
 
+AGU publishes no counting *method* -- its submission system computes the total
+from word, figure and table counts the author types in -- so this module
+estimates an input to that calculation rather than reproducing an official
+algorithm.
+
 The LaTeX path understands the 2019 and 2025 AGU templates.  The PDF path
 requires PyMuPDF and uses page geometry so that published-article sidebars,
 running heads, figure artwork, table cells, and references are not treated as
 manuscript prose.
+
+Design rule: a wrong number that looks confident is worse than an admitted
+uncertainty.  Constructs the parser cannot handle -- an unbalanced brace, an
+unmatched ``$``, a missing ``\\input`` target -- are reported through
+``_parse_problem`` and lower the reported confidence rather than silently
+truncating the count.
 """
 
 from __future__ import annotations
@@ -20,6 +31,7 @@ import io
 import math
 import os
 import re
+import sys
 from typing import Iterable
 
 
@@ -30,7 +42,19 @@ JOURNALS = {
     "jgr": ("JGR research article", "threshold", 25),
     "commentary": ("AGU Commentary", "hard", 6),
     "frontier": ("GRL Frontier article", "hard", 19),
+    "review": ("AGU review article", "threshold", 30),
+    "comment": ("Comment on a published paper", "hard", 5),
+    "reply": ("Reply to a Comment", "hard", 5),
+    "techreport": ("Technical Reports: Data / Methods", "hard", 13),
 }
+
+# AGU limits that are not expressed in publication units.  Reported as
+# warnings: they are real submission requirements, but they are not part of the
+# PU arithmetic and should not silently change a verdict.
+ABSTRACT_WORD_LIMITS = {"grl": 150, "frontier": 150}
+DEFAULT_ABSTRACT_WORD_LIMIT = 250
+MAX_KEY_POINTS = 3
+MAX_KEY_POINT_CHARACTERS = 140
 
 EXCLUDED_SECTION_TITLES = {
     "plain language summary",
@@ -60,6 +84,47 @@ DISPLAY_MATH_ENVS = (
 )
 ROW_MATH_ENVS = {"align", "eqnarray", "gather", "flalign", "alignat"}
 
+# Environments whose bodies are typeset verbatim.  ``%`` and ``$`` inside them
+# are ordinary characters, so comment stripping and the math scanner must not
+# treat them as markup.
+VERBATIM_ENVS = ("verbatim", "lstlisting", "Verbatim", "minted", "alltt")
+
+# ``\\`` may be followed by an optional row-spacing dimension.  That bracket is
+# not the start of a ``\[ ... \]`` display, and mistaking it for one deletes
+# every word up to the next real ``\]``.
+ROW_SPACING_RE = re.compile(
+    r"\\\\\s*\[\s*-?[\d.]+\s*(?:pt|em|ex|mm|cm|in|bp|pc|dd|cc|sp)\s*\]",
+    re.IGNORECASE,
+)
+
+
+# ---------------------------------------------------------------------------
+# Parse-problem channel
+# ---------------------------------------------------------------------------
+#
+# The brace/bracket helpers are pure functions used well before a CountResult
+# exists (bibliography labels are read in ``analyze_latex_file``).  They report
+# malformed input through this module-level log, which ``analyze_latex`` drains
+# into the result's warnings.  Silence is the failure mode we are guarding
+# against, so an unparseable construct must always surface somewhere.
+
+_PARSE_PROBLEMS: list[str] = []
+
+
+def _reset_parse_problems() -> None:
+    _PARSE_PROBLEMS.clear()
+
+
+def _parse_problem(message: str) -> None:
+    if message not in _PARSE_PROBLEMS:
+        _PARSE_PROBLEMS.append(message)
+
+
+def _drain_parse_problems() -> list[str]:
+    problems = list(_PARSE_PROBLEMS)
+    _PARSE_PROBLEMS.clear()
+    return problems
+
 
 @dataclass
 class CountResult:
@@ -72,6 +137,10 @@ class CountResult:
     confidence: str = "high"
     warnings: list[str] = field(default_factory=list)
     details: list[str] = field(default_factory=list)
+    # Populated by the LaTeX path only; ``None`` means "not recoverable", and
+    # the corresponding sub-limit check is skipped rather than guessed.
+    abstract_words: int | None = None
+    key_points: list[str] | None = None
 
     def __post_init__(self) -> None:
         if self.word_min is None:
@@ -80,7 +149,11 @@ class CountResult:
             self.word_max = self.words
         self.words = max(0, int(self.words))
         self.word_min = max(0, int(self.word_min))
-        self.word_max = max(self.word_min, int(self.word_max))
+        self.word_max = max(0, int(self.word_max))
+        # The reported total must lie inside the reported range, or the report
+        # prints a TOTAL outside its own TOTAL RANGE.
+        self.word_min = min(self.word_min, self.words)
+        self.word_max = max(self.word_max, self.words)
 
     @property
     def total_pu(self) -> float:
@@ -108,8 +181,13 @@ def count_tokens(text: str) -> int:
     )
 
 
-def _match_brace(text: str, i: int) -> int:
-    """Return the index after the brace matching ``text[i] == '{'``."""
+def _match_brace(text: str, i: int) -> int | None:
+    """Return the index after the brace matching ``text[i] == '{'``.
+
+    Returns ``None`` when the group is never closed.  Callers must treat that
+    as "this construct is unparseable, leave it alone" -- returning
+    ``len(text)`` instead would silently delete the rest of the manuscript.
+    """
     depth = 0
     while i < len(text):
         if text[i] == "\\":
@@ -122,11 +200,15 @@ def _match_brace(text: str, i: int) -> int:
             if depth == 0:
                 return i + 1
         i += 1
-    return len(text)
+    _parse_problem(
+        "an unbalanced '{' was found; the affected command was left as plain "
+        "text (check for a '%' inside \\url{} or a missing brace)"
+    )
+    return None
 
 
-def _find_bracket(text: str, i: int) -> int:
-    """Return the index after a balanced optional argument."""
+def _find_bracket(text: str, i: int) -> int | None:
+    """Return the index after a balanced optional argument, or ``None``."""
     depth = 0
     while i < len(text):
         if text[i] == "\\":
@@ -139,16 +221,69 @@ def _find_bracket(text: str, i: int) -> int:
             if depth == 0:
                 return i + 1
         i += 1
-    return len(text)
+    _parse_problem(
+        "an unbalanced '[' was found; the affected optional argument was left "
+        "as plain text"
+    )
+    return None
+
+
+def _verbatim_spans(text: str) -> list[tuple[int, int]]:
+    """Return ``[start, end)`` ranges whose contents are typeset verbatim.
+
+    Covers verbatim-like environments, ``\\verb<delim>...<delim>`` and the
+    argument of ``\\url``/``\\nolinkurl``.  A ``%`` is an ordinary character in
+    all of them -- notably in percent-encoded URLs, which are legal LaTeX and
+    would otherwise lose their closing brace to comment stripping.
+    """
+    spans: list[tuple[int, int]] = []
+    for environment in VERBATIM_ENVS:
+        pattern = re.compile(
+            r"\\begin\{" + re.escape(environment) + r"\*?\}.*?"
+            r"\\end\{" + re.escape(environment) + r"\*?\}",
+            re.DOTALL,
+        )
+        spans.extend(match.span() for match in pattern.finditer(text))
+    for match in re.finditer(r"\\verb\*?(.)", text):
+        delimiter = match.group(1)
+        end = text.find(delimiter, match.end())
+        spans.append((match.start(), end + 1 if end != -1 else len(text)))
+    for match in re.finditer(r"\\(?:url|nolinkurl|path)\s*\{", text):
+        depth, j = 0, match.end() - 1
+        while j < len(text):
+            if text[j] == "{":
+                depth += 1
+            elif text[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    j += 1
+                    break
+            j += 1
+        spans.append((match.start(), min(j, len(text))))
+    return spans
+
+
+def _in_spans(index: int, spans: list[tuple[int, int]]) -> bool:
+    return any(start <= index < end for start, end in spans)
 
 
 def strip_comments(text: str) -> str:
-    """Strip TeX comments, respecting escaped percent signs."""
+    """Strip TeX comments, respecting escaped percent signs and verbatim text.
+
+    ``read_tex`` calls this per file *before* expanding ``\\input``, and
+    ``analyze_latex`` calls it again on whatever it is handed, so the
+    verbatim awareness lives here rather than in a wrapper -- that way every
+    caller gets it, including included files.
+    """
+    protected = _verbatim_spans(text)
     out: list[str] = []
+    offset = 0
     for line in text.splitlines(keepends=True):
         cut = None
         for i, char in enumerate(line):
             if char != "%":
+                continue
+            if _in_spans(offset + i, protected):
                 continue
             slashes = 0
             j = i - 1
@@ -163,6 +298,7 @@ def strip_comments(text: str) -> str:
         else:
             ending = "\n" if line.endswith("\n") else ""
             out.append(line[:cut] + ending)
+        offset += len(line)
     return "".join(out)
 
 
@@ -185,17 +321,45 @@ def read_tex(path: str, _seen: set[str] | None = None) -> str:
             name += ".tex"
         candidate = name if os.path.isabs(name) else os.path.join(base, name)
         if not os.path.isfile(candidate):
+            # Silently expanding to "" can drop an entire chapter from the
+            # count while the tool still reports high confidence.
+            _parse_problem(
+                f"\\input/\\include target {name!r} was not found; its words "
+                "are missing from this estimate"
+            )
             return ""
         return "\n" + read_tex(candidate, _seen) + "\n"
 
     return re.sub(r"\\(?:input|include)\s*\{([^}]*)\}", repl, text)
 
 
+# ``agujournal2019.cls`` defines ``\supportinginfo{title}``; everything after it
+# is Supporting Information, which AGU excludes from the publication-unit count
+# entirely -- text, figures and tables alike.
+SUPPORTING_INFO_RE = re.compile(r"\\supportinginfo\b")
+
+
+def _cut_supporting_information(text: str) -> str:
+    """Drop everything from ``\\supportinginfo`` onwards.
+
+    Only honoured outside verbatim, so a listing that mentions the command in
+    passing cannot truncate a manuscript.
+    """
+    protected = _verbatim_spans(text)
+    for match in SUPPORTING_INFO_RE.finditer(text):
+        if not _in_spans(match.start(), protected):
+            return text[:match.start()]
+    return text
+
+
 def _document_body(text: str) -> str:
+    # Non-greedy so a stray second ``document`` environment (an appended
+    # supporting-information file, say) cannot pull the text between them in.
     match = re.search(
-        r"\\begin\{document\}(.*)\\end\{document\}", text, re.DOTALL
+        r"\\begin\{document\}(.*?)\\end\{document\}", text, re.DOTALL
     )
-    return match.group(1) if match else text
+    body = match.group(1) if match else text
+    return _cut_supporting_information(body)
 
 
 def strip_command_with_arg(
@@ -203,25 +367,43 @@ def strip_command_with_arg(
 ) -> str:
     """Remove a command, optional argument, and up to ``nargs`` brace args."""
     for command in commands:
-        pattern = re.compile(r"\\" + re.escape(command) + r"\b")
+        pattern = re.compile(r"\\" + re.escape(command) + r"\b\*?")
         out: list[str] = []
         pos = 0
         for match in pattern.finditer(text):
             if match.start() < pos:
                 continue
-            out.append(text[pos:match.start()])
             j = match.end()
             while j < len(text) and text[j] in " \t":
                 j += 1
             if j < len(text) and text[j] == "[":
-                j = _find_bracket(text, j)
-            for _ in range(nargs):
-                while j < len(text) and text[j] in " \t\r\n":
-                    j += 1
-                if j < len(text) and text[j] == "{":
-                    j = _match_brace(text, j)
+                end = _find_bracket(text, j)
+                if end is None:
+                    continue
+                j = end
+            consumed = 0
+            while consumed < nargs:
+                k = j
+                while k < len(text) and text[k] in " \t\r\n":
+                    k += 1
+                if k < len(text) and text[k] == "{":
+                    end = _match_brace(text, k)
+                    if end is None:
+                        break
+                    j = end
+                    consumed += 1
+                    # ``\newcommand{\x}[1]{body}`` puts an optional argument
+                    # between the brace groups; without this the body leaks.
+                    m = j
+                    while m < len(text) and text[m] in " \t":
+                        m += 1
+                    if consumed < nargs and m < len(text) and text[m] == "[":
+                        end = _find_bracket(text, m)
+                        if end is not None:
+                            j = end
                 else:
                     break
+            out.append(text[pos:match.start()])
             pos = j
         out.append(text[pos:])
         text = "".join(out)
@@ -243,6 +425,8 @@ def keep_arg_of_command(text: str, commands: Iterable[str]) -> str:
                 j = match.end()
                 if j < len(text) and text[j] == "{":
                     end = _match_brace(text, j)
+                    if end is None:
+                        continue
                     out.append(text[pos:match.start()])
                     out.append(" " + text[j + 1:end - 1] + " ")
                     pos = end
@@ -267,34 +451,112 @@ def _plain_section_title(title: str) -> str:
     return " ".join(title.lower().split())
 
 
-def remove_named_sections(text: str, titles: Iterable[str]) -> str:
-    """Remove named sections without swallowing acknowledgments/appendices."""
+HEADING_LEVELS = {"section": 1, "subsection": 2, "subsubsection": 3}
+HEADING_RE = re.compile(r"\\(section|subsection|subsubsection)\*?\s*\{")
+# Structural commands that always end an excluded section, whatever its level.
+STRUCTURE_TERMINATOR_RE = re.compile(
+    r"\\acknowledg(?:e)?ments\b|"
+    r"\\appendix\b|"
+    r"\\bibliography\b|"
+    r"\\printbibliography\b|"
+    r"\\begin\{thebibliography\}|"
+    r"\\supportinginfo\b|"
+    r"\\end\{document\}",
+    re.IGNORECASE,
+)
+
+
+def _title_is_excluded(title: str, wanted: set[str], include_pls: bool) -> bool:
+    """Match AGU's excluded headings by pattern, not by exact spelling.
+
+    Authors write "Open Research", "Open Research Section", "Data Availability
+    Statement", "Code and Data Availability" and more; an exact-string set
+    silently counts every variant it does not list.
+    """
+    if title in wanted:
+        return True
+    if "open research" in title or "supporting information" in title:
+        return True
+    if "availability" in title:
+        return True
+    if not include_pls and "plain language summary" in title:
+        return True
+    return False
+
+
+def remove_named_sections(
+    text: str, titles: Iterable[str], include_pls: bool = False
+) -> str:
+    """Remove named sections without swallowing acknowledgments/appendices.
+
+    Termination is level-aware: a ``\\section``-level exclusion runs until the
+    next ``\\section`` or a structural command, so nested ``\\subsection``s
+    inside it stay excluded.  Treating any subsection as a terminator would
+    leak the tail of a multi-part Open Research section back into the count.
+    """
     wanted = {_plain_section_title(title) for title in titles}
     ranges: list[tuple[int, int]] = []
-    section_re = re.compile(r"\\section\*?\s*\{")
-    terminator_re = re.compile(
-        r"\\section\*?\s*\{|"
-        r"\\acknowledg(?:e)?ments\b|"
-        r"\\appendix\b|"
-        r"\\bibliography\b|"
-        r"\\printbibliography\b|"
-        r"\\end\{document\}",
-        re.IGNORECASE,
-    )
-    for match in section_re.finditer(text):
-        brace = text.find("{", match.start(), match.end() + 1)
+    for match in HEADING_RE.finditer(text):
+        level = HEADING_LEVELS[match.group(1)]
+        brace = text.rfind("{", match.start(), match.end())
         if brace == -1:
             continue
         end_title = _match_brace(text, brace)
-        title = _plain_section_title(text[brace + 1:end_title - 1])
-        if title not in wanted:
+        if end_title is None:
             continue
-        stop_match = terminator_re.search(text, end_title)
-        stop = stop_match.start() if stop_match else len(text)
+        title = _plain_section_title(text[brace + 1:end_title - 1])
+        if not _title_is_excluded(title, wanted, include_pls):
+            continue
+        stop = len(text)
+        structural = STRUCTURE_TERMINATOR_RE.search(text, end_title)
+        if structural:
+            stop = structural.start()
+        for following in HEADING_RE.finditer(text, end_title):
+            if HEADING_LEVELS[following.group(1)] <= level:
+                stop = min(stop, following.start())
+                break
         ranges.append((match.start(), stop))
-    for start, stop in reversed(ranges):
+    # An excluded subsection nested inside an excluded section produces
+    # overlapping ranges.  Removing the inner one first would invalidate the
+    # outer one's indices and eat the following section, so coalesce first.
+    merged: list[tuple[int, int]] = []
+    for start, stop in sorted(ranges):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], stop))
+        else:
+            merged.append((start, stop))
+    for start, stop in reversed(merged):
         text = text[:start] + " " + text[stop:]
     return text
+
+
+def extract_manuscript_parts(body: str) -> tuple[int | None, list[str] | None]:
+    """Measure the abstract and key points before they are folded away.
+
+    AGU limits both independently of the publication-unit total, but the
+    counting pipeline removes the key points and merges the abstract into the
+    body, so they have to be captured from the raw document first.
+    """
+    abstract_words: int | None = None
+    match = re.search(
+        r"\\begin\{abstract\}(.*?)\\end\{abstract\}", body, re.DOTALL
+    )
+    if match:
+        text = match.group(1)
+        for environment in PLS_ENVIRONMENTS:
+            text = remove_environment(text, environment)
+        text = keep_arg_of_command(text, ("textbf", "textit", "emph"))
+        text = re.sub(r"\\[A-Za-z@]+\*?", " ", text)
+        abstract_words = count_tokens(text.replace("{", " ").replace("}", " "))
+
+    key_points: list[str] | None = None
+    match = re.search(
+        r"\\begin\{keypoints\}(.*?)\\end\{keypoints\}", body, re.DOTALL
+    )
+    if match:
+        items = re.split(r"\\item\b", match.group(1))[1:]
+        key_points = [" ".join(item.split()) for item in items if item.strip()]
+    return abstract_words, key_points
 
 
 def strip_excluded_structures(text: str, include_pls: bool = False) -> str:
@@ -306,7 +568,7 @@ def strip_excluded_structures(text: str, include_pls: bool = False) -> str:
     titles = set(EXCLUDED_SECTION_TITLES)
     if include_pls:
         titles.discard("plain language summary")
-    return remove_named_sections(text, titles)
+    return remove_named_sections(text, titles, include_pls=include_pls)
 
 
 # ---------------------------------------------------------------------------
@@ -316,14 +578,20 @@ def strip_excluded_structures(text: str, include_pls: bool = False) -> str:
 
 def extract_caption(environment_body: str) -> str:
     captions: list[str] = []
-    for match in re.finditer(r"\\caption\b\s*", environment_body):
+    # ``\caption*`` is an unnumbered caption; its text still counts.
+    for match in re.finditer(r"\\caption\b\*?\s*", environment_body):
         j = match.end()
         if j < len(environment_body) and environment_body[j] == "[":
-            j = _find_bracket(environment_body, j)
+            end = _find_bracket(environment_body, j)
+            if end is None:
+                continue
+            j = end
         while j < len(environment_body) and environment_body[j].isspace():
             j += 1
         if j < len(environment_body) and environment_body[j] == "{":
             end = _match_brace(environment_body, j)
+            if end is None:
+                continue
             captions.append(environment_body[j + 1:end - 1])
     return " ".join(captions)
 
@@ -342,17 +610,43 @@ def _float_source(text: str, include_pls: bool = False) -> str:
     return text
 
 
+# A caption beginning "Figure S1"/"Table S2" belongs to supporting information,
+# which is not a counted display element.  The PDF path already skips these.
+SUPPLEMENTARY_CAPTION_RE = re.compile(
+    r"^\s*(?:Figure|Fig\.?|Table)\s*S\d", re.IGNORECASE
+)
+
+FIGURE_ENVS = ("figure", "sidewaysfigure", "wrapfigure")
+TABLE_ENVS = ("table", "sidewaystable", "longtable")
+
+
+def _iter_floats(text: str, environments: Iterable[str]):
+    """Yield the body of each float environment in ``text``."""
+    for environment in environments:
+        pattern = re.compile(
+            r"\\begin\{" + re.escape(environment) + r"\*?\}(.*?)"
+            r"\\end\{" + re.escape(environment) + r"\*?\}",
+            re.DOTALL,
+        )
+        for match in pattern.finditer(text):
+            yield match.group(1)
+
+
+def _count_float_kind(text: str, environments: Iterable[str]) -> int:
+    count = 0
+    for body in _iter_floats(text, environments):
+        if SUPPLEMENTARY_CAPTION_RE.match(extract_caption(body)):
+            continue
+        count += 1
+    return count
+
+
 def count_floats(text: str, include_pls: bool = False) -> tuple[int, int]:
     text = _float_source(text, include_pls=include_pls)
-    figures = len(re.findall(r"\\begin\{figure\*?\}", text))
-    figures += len(re.findall(
-        r"\\begin\{(?:sidewaysfigure|wrapfigure)\*?\}", text
-    ))
-    tables = len(re.findall(r"\\begin\{table\*?\}", text))
-    tables += len(re.findall(
-        r"\\begin\{(?:sidewaystable|longtable)\*?\}", text
-    ))
-    return figures, tables
+    return (
+        _count_float_kind(text, FIGURE_ENVS),
+        _count_float_kind(text, TABLE_ENVS),
+    )
 
 
 def replace_floats_with_captions(text: str) -> str:
@@ -381,25 +675,56 @@ def _extract_cite_commands(text: str) -> str:
             while k < len(text) and text[k] in " \t":
                 k += 1
             if k < len(text) and text[k] == "[":
-                j = _find_bracket(text, k)
+                end = _find_bracket(text, k)
+                if end is None:
+                    break
+                j = end
             else:
                 break
         while j < len(text) and text[j].isspace():
             j += 1
         if j < len(text) and text[j] == "{":
-            j = _match_brace(text, j)
+            end = _match_brace(text, j)
+            if end is not None:
+                j = end
         commands.append(text[start:j])
     return " ".join(commands)
 
 
+NESTED_MATH_ENVS = (
+    "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix",
+    "smallmatrix", "cases", "array", "subarray", "aligned", "gathered",
+    "split",
+)
+
+
 def _math_rows(body: str) -> int:
-    rows = re.split(r"(?<!\\)\\\\(?:\[[^]]*\])?", body)
+    """Count the numbered rows of a multi-row display environment.
+
+    Rows of a nested ``pmatrix``/``cases``/``array`` are not separate
+    equations, so their ``\\\\`` separators must not be counted.
+    """
+    for environment in NESTED_MATH_ENVS:
+        body = re.sub(
+            r"\\begin\{" + re.escape(environment) + r"\*?\}.*?"
+            r"\\end\{" + re.escape(environment) + r"\*?\}",
+            " nestedmath ",
+            body,
+            flags=re.DOTALL,
+        )
+    rows = re.split(r"(?<!\\)\\\\(?:\s*\[[^]]*\])?", body)
     return max(1, sum(bool(re.search(r"[A-Za-z0-9]", row)) for row in rows))
 
 
 def replace_math(text: str, words_per_eq: int = 1) -> tuple[str, int, int]:
     """Replace math spans with placeholders and return display/inline counts."""
     counts = {"display": 0, "inline": 0}
+
+    # Remove ``\\[4pt]`` row spacing first.  Its bracket is not a display-math
+    # opener, but ``\[ ... \]`` matching would otherwise swallow everything up
+    # to the next real ``\]``.  Matching only a genuine TeX dimension keeps
+    # ``text \\\[ x=1 \]`` (a line break followed by real display math) intact.
+    text = ROW_SPACING_RE.sub(" ", text)
 
     for environment in DISPLAY_MATH_ENVS:
         pattern = re.compile(
@@ -451,6 +776,18 @@ def replace_math(text: str, words_per_eq: int = 1) -> tuple[str, int, int]:
             if text.startswith(delimiter, j):
                 break
             j += 1
+        if j >= len(text):
+            # An unmatched '$' would otherwise consume the rest of the
+            # manuscript and report a confident, much-too-small count.  Treat
+            # it as a stray character and keep scanning so the remaining prose
+            # is still counted.
+            _parse_problem(
+                "an unmatched '$' was found; it was treated as ordinary text "
+                "and the surrounding words were still counted"
+            )
+            out.append(" ")
+            i += 1
+            continue
         span = text[start:j]
         i = min(len(text), j + len(delimiter))
         key = "display" if display else "inline"
@@ -469,16 +806,38 @@ def extract_bibitem_labels(text: str) -> dict[str, str]:
         label = ""
         if j < len(text) and text[j] == "[":
             end = _find_bracket(text, j)
+            if end is None:
+                continue
             label = text[j + 1:end - 1]
             j = end
         while j < len(text) and text[j].isspace():
             j += 1
         if j < len(text) and text[j] == "{":
             end = _match_brace(text, j)
+            if end is None:
+                continue
             key = text[j + 1:end - 1].strip()
             if key and label:
                 labels[key] = label
     return labels
+
+
+# apacite hides the rendered words of a short citation inside macros.  Stripping
+# them blindly turns ``Smith \protect\BOthers{.}`` into just "Smith", which
+# undercounts the "(Smith et al., 2020)" that AGU actually prints.
+APACITE_MACROS = (
+    (re.compile(r"\\protect\b"), " "),
+    (re.compile(r"\\BOthersPeriod\s*(?:\{[^}]*\})?"), " et al. "),
+    (re.compile(r"\\BOthers\s*(?:\{[^}]*\})?"), " et al. "),
+    (re.compile(r"\\BBA\s*(?:\{[^}]*\})?"), " & "),
+    (re.compile(r"\\BCBL\s*(?:\{[^}]*\})?"), " , "),
+    (re.compile(r"\\BCBT\s*(?:\{[^}]*\})?"), " , "),
+)
+
+# natbib/plainnat/agufull build the label as ``short(year)full``.  Only the part
+# through the year is printed in the text; the trailing full author list is used
+# for the first citation in some styles and must not be counted every time.
+YEAR_GROUP_RE = re.compile(r"\(\s*\d{4}[a-z]?\s*\)")
 
 
 def _label_word_count(label: str) -> int:
@@ -492,10 +851,26 @@ def _label_word_count(label: str) -> int:
             if j >= len(label) or label[j] != "{":
                 break
             end = _match_brace(label, j)
+            if end is None:
+                break
             arguments.append(label[j + 1:end - 1])
             j = end
-        if len(arguments) >= 2:
-            label = arguments[0] + " " + arguments[-1]
+        # apacite emits {full}{short}{year}; ``named`` emits {short}{year}.
+        if len(arguments) >= 3:
+            label = arguments[1] + " " + arguments[2]
+        elif len(arguments) == 2:
+            label = arguments[0] + " " + arguments[1]
+        for pattern, replacement in APACITE_MACROS:
+            label = pattern.sub(replacement, label)
+    else:
+        # ``short(year)full`` -> keep everything through the year.  Anchor on a
+        # year-shaped group rather than the first ')', so a corporate author
+        # such as "NOAA (National Oceanic...)(2020)" is not cut before its year.
+        year = None
+        for match in YEAR_GROUP_RE.finditer(label):
+            year = match
+        if year is not None:
+            label = label[:year.end()]
     label = label.replace("~", " ")
     label = re.sub(r"\\[A-Za-z@]+\*?", " ", label)
     label = re.sub(r"[{}()]", " ", label)
@@ -507,7 +882,12 @@ def process_citations(
     words_per_cite: int | None,
     labels: dict[str, str] | None = None,
 ) -> tuple[str, int, int, int, int]:
-    """Replace citations and return key/resolution counts and uncertainty."""
+    """Replace citations and return key/resolution counts and uncertainty.
+
+    The fourth return value is retained for API compatibility and is always 0:
+    the point estimate already uses the lowest plausible per-key cost, so the
+    uncertainty is one-sided.
+    """
     labels = labels or {}
     roots = sorted(CITE_ROOTS, key=len, reverse=True)
     pattern = re.compile(
@@ -516,7 +896,7 @@ def process_citations(
     out: list[str] = []
     pos = 0
     total_keys = resolved = 0
-    low_delta = high_delta = 0
+    high_delta = 0
     for match in pattern.finditer(text):
         if match.start() < pos:
             continue
@@ -529,6 +909,8 @@ def process_citations(
                 k += 1
             if k < len(text) and text[k] == "[":
                 end = _find_bracket(text, k)
+                if end is None:
+                    break
                 notes.append(text[k + 1:end - 1])
                 j = end
             else:
@@ -538,6 +920,10 @@ def process_citations(
         keys: list[str] = []
         if j < len(text) and text[j] == "{":
             end = _match_brace(text, j)
+            if end is None:
+                out.append(text[match.start():match.end()])
+                pos = match.end()
+                continue
             keys = [key.strip() for key in text[j + 1:end - 1].split(",")]
             keys = [key for key in keys if key]
             j = end
@@ -553,10 +939,21 @@ def process_citations(
                 amount = 2
                 high_delta += 2
             point += amount
-        out.append(" " + " ".join(notes) + " " + ("citetoken " * point))
+        # A note may itself contain a citation -- ``\citep[see][and
+        # \citealp{z}]{a,b}``.  Emitting it raw leaves the bare key as a word
+        # and loses the reference, so recurse into it.
+        note_text = " ".join(notes)
+        if note_text and re.search(r"\\[A-Za-z@]*cite", note_text, re.IGNORECASE):
+            note_text, note_keys, note_resolved, _, note_high = process_citations(
+                note_text, words_per_cite, labels
+            )
+            total_keys += note_keys
+            resolved += note_resolved
+            high_delta += note_high
+        out.append(" " + note_text + " " + ("citetoken " * point))
         pos = j
     out.append(text[pos:])
-    return "".join(out), total_keys, resolved, low_delta, high_delta
+    return "".join(out), total_keys, resolved, 0, high_delta
 
 
 def _remove_references(text: str) -> str:
@@ -580,9 +977,11 @@ def analyze_latex(
     if words_per_cite is not None and words_per_cite < 0:
         raise ValueError("words_per_cite must be non-negative")
 
+    _reset_parse_problems()
     raw = strip_comments(text)
     figures, tables = count_floats(raw, include_pls=include_pls)
     body = _document_body(raw)
+    abstract_words, key_points = extract_manuscript_parts(body)
     body = strip_excluded_structures(body, include_pls=include_pls)
     body = _remove_references(body)
 
@@ -598,23 +997,39 @@ def analyze_latex(
     body = strip_command_with_arg(body, ("affil",), nargs=1)
 
     body = replace_floats_with_captions(body)
+    # AGU excludes table text.  Floats are already reduced to their captions,
+    # but a bare tabular outside a float would otherwise leak its cells and
+    # column specification into the count.
+    for environment in ("tabular", "tabularx", "tabulary", "longtable", "array"):
+        body = remove_environment(body, environment)
     body, display_eq, inline_eq = replace_math(body, words_per_eq)
     body, cite_keys, resolved, low_delta, high_delta = process_citations(
         body, words_per_cite, labels=labels
     )
 
+    # ``\def\x{body}`` has no brace around the name, so strip it separately.
+    body = re.sub(r"\\def\s*\\[A-Za-z@]+\s*(?:#\d)*\s*(?=\{)", " \\\\relax ", body)
+    body = strip_command_with_arg(body, ("relax",), nargs=1)
+    # ``\newcommand{\x}[1]{body}`` takes two brace groups; with nargs=1 the
+    # macro body leaks into the count.
+    body = strip_command_with_arg(body, (
+        "newcommand", "renewcommand", "providecommand", "DeclareRobustCommand",
+    ), nargs=2)
     body = strip_command_with_arg(body, (
         "ref", "eqref", "autoref", "nameref", "pageref", "cref", "Cref",
-        "label", "includegraphics", "url", "nolinkurl", "usepackage",
+        "label", "includegraphics", "url", "nolinkurl", "path", "usepackage",
         "documentclass", "setcounter", "vspace", "hspace", "input", "include",
-        "newcommand", "renewcommand", "lstset",
+        "lstset", "graphicspath",
     ))
     # href: remove the URL but leave the second, visible argument.
     body = strip_command_with_arg(body, ("href",), nargs=1)
+    # AGU permits footnotes only for author affiliations and table notes, both
+    # of which are excluded, so footnote text is not counted prose.
+    body = strip_command_with_arg(body, ("footnote", "footnotetext"))
     body = keep_arg_of_command(body, (
         "section", "subsection", "subsubsection", "paragraph", "textbf",
         "textit", "textrm", "textsc", "textsf", "texttt", "emph", "text",
-        "mbox", "footnote", "caption", "underline", "textsuperscript",
+        "mbox", "caption", "underline", "textsuperscript",
         "textsubscript", "so", "uline", "add",
     ))
     body = re.sub(r"\\begin\{[^}]*\}", " ", body)
@@ -627,7 +1042,7 @@ def analyze_latex(
     body = body.replace("&", " ")
 
     words = count_tokens(body)
-    warnings: list[str] = []
+    warnings: list[str] = _drain_parse_problems()
     unresolved = cite_keys - resolved if words_per_cite is None else 0
     if unresolved:
         warnings.append(
@@ -636,6 +1051,16 @@ def analyze_latex(
         )
     if re.search(r"\\(?:if|newif|else|fi)\b", raw):
         warnings.append("TeX conditionals were found and are not expanded")
+    if words_per_cite == 0 and cite_keys:
+        warnings.append(
+            f"--words-per-cite 0 excluded all {cite_keys} citation(s); AGU "
+            "counts in-text citations"
+        )
+    if "\ufffd" in raw:
+        warnings.append(
+            "the file did not decode cleanly as UTF-8; the count may be "
+            "unreliable (re-save the source as UTF-8)"
+        )
 
     if verbose:
         tokens = [token for token in re.split(r"\s+", body) if token]
@@ -655,11 +1080,19 @@ def analyze_latex(
         source_kind="LaTeX",
         confidence="high" if not warnings else "medium",
         warnings=warnings,
+        abstract_words=abstract_words,
+        key_points=key_points,
         details=[
             f"{display_eq + inline_eq} equations "
             f"({display_eq} display + {inline_eq} inline) counted at "
             f"{words_per_eq} word(s) each",
-            f"{cite_keys} citation key(s); {resolved} resolved from bibliography labels",
+            f"{cite_keys} citation key(s); "
+            + (
+                f"{resolved} resolved from bibliography labels"
+                if words_per_cite is None
+                else f"counted at {words_per_cite} word(s) each by "
+                     "--words-per-cite (bibliography labels not consulted)"
+            ),
             "included: abstract, text, citations, acknowledgments, captions, appendices",
             "excluded: metadata, key points, PLS, table cells, Open Research, "
             "references, supporting information",
@@ -674,6 +1107,7 @@ def analyze_latex_file(
     words_per_eq: int = 1,
     verbose: bool = False,
 ) -> CountResult:
+    _reset_parse_problems()
     raw = read_tex(path)
     label_text = raw
     bbl = os.path.splitext(path)[0] + ".bbl"
@@ -681,7 +1115,10 @@ def analyze_latex_file(
         with open(bbl, encoding="utf-8", errors="replace") as handle:
             label_text += "\n" + handle.read()
     labels = extract_bibitem_labels(label_text)
-    return analyze_latex(
+    # ``analyze_latex`` resets the log, so carry anything raised while reading
+    # the file and its bibliography across the call.
+    earlier = _drain_parse_problems()
+    result = analyze_latex(
         raw,
         include_pls=include_pls,
         words_per_cite=words_per_cite,
@@ -689,35 +1126,12 @@ def analyze_latex_file(
         labels=labels,
         verbose=verbose,
     )
-
-
-def latex_word_count(
-    text: str,
-    include_pls: bool = False,
-    words_per_cite: int = 2,
-    words_per_eq: int = 1,
-    verbose: bool = False,
-) -> tuple[int, int, int, int]:
-    """Compatibility wrapper for callers of the original helper."""
-    result = analyze_latex(
-        text,
-        include_pls=include_pls,
-        words_per_cite=words_per_cite,
-        words_per_eq=words_per_eq,
-        labels=extract_bibitem_labels(text),
-        verbose=verbose,
-    )
-    # Recompute diagnostics without changing the public tuple shape.
-    math_text, display_eq, inline_eq = replace_math(
-        replace_floats_with_captions(
-            strip_excluded_structures(_document_body(strip_comments(text)), include_pls)
-        ),
-        words_per_eq,
-    )
-    _, cite_keys, _, _, _ = process_citations(
-        math_text, words_per_cite, extract_bibitem_labels(text)
-    )
-    return result.words, cite_keys, display_eq, inline_eq
+    for problem in earlier:
+        if problem not in result.warnings:
+            result.warnings.append(problem)
+    if result.warnings:
+        result.confidence = "medium"
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -1162,47 +1576,6 @@ def analyze_pdf(
     )
 
 
-def extract_pdf_text(path: str) -> str:
-    """Compatibility helper returning plain PyMuPDF text."""
-    try:
-        import pymupdf
-    except ImportError as exc:
-        raise RuntimeError(
-            "PDF analysis requires PyMuPDF. Install it with "
-            "`python -m pip install -r requirements.txt`."
-        ) from exc
-    try:
-        with pymupdf.open(path) as document:
-            return "\n".join(page.get_text() for page in document)
-    except Exception as exc:
-        raise RuntimeError(f"Could not open PDF: {exc}") from exc
-
-
-def pdf_word_count_and_floats(
-    text: str, include_pls: bool = False, verbose: bool = False
-) -> tuple[int, int, int]:
-    """Legacy text-only helper retained for API compatibility.
-
-    It is deliberately not used by the CLI because text without coordinates
-    cannot enforce AGU's inclusions and exclusions reliably.
-    """
-    lines = text.splitlines()
-    figure_ids = {
-        match.group(1)
-        for line in lines
-        for match in re.finditer(r"\b(?:Figure|Fig\.?)\s+(\d+)", line)
-    }
-    table_ids = {
-        match.group(1)
-        for line in lines
-        for match in re.finditer(r"\bTable\s+(\d+)", line)
-    }
-    words = count_tokens(text)
-    if verbose:
-        print("[pdf] legacy text-only count; no policy exclusions were possible")
-    return words, len(figure_ids), len(table_ids)
-
-
 # ---------------------------------------------------------------------------
 # Reporting and CLI
 # ---------------------------------------------------------------------------
@@ -1210,17 +1583,47 @@ def pdf_word_count_and_floats(
 
 def _status_for(result: CountResult, journal: str) -> tuple[str, str]:
     name, kind, limit = JOURNALS[journal]
-    if journal == "commentary" and result.figures + result.tables > 2:
-        return name, "OVER display-element limit (maximum two)"
     if result.max_pu <= limit:
         if kind == "threshold":
-            return name, f"AT OR BELOW {limit}-PU threshold"
-        return name, "WITHIN limit"
-    if result.min_pu > limit:
+            status = f"AT OR BELOW {limit}-PU threshold"
+        else:
+            status = "WITHIN limit"
+    elif result.min_pu > limit:
         if kind == "threshold":
-            return name, f"ABOVE {limit}-PU threshold"
-        return name, "OVER limit"
-    return name, "UNCERTAIN - estimated range crosses the journal threshold"
+            status = f"ABOVE {limit}-PU threshold"
+        else:
+            status = "OVER limit"
+    else:
+        status = "UNCERTAIN - estimated range crosses the journal threshold"
+    # A Commentary can breach both rules at once; reporting only the display
+    # element problem hides a paper that is also many PU over the cap.
+    if journal == "commentary" and result.figures + result.tables > 2:
+        status += "; OVER display-element limit (maximum two)"
+    return name, status
+
+
+def sub_limit_warnings(result: CountResult, journal: str) -> list[str]:
+    """AGU limits that are not measured in publication units."""
+    messages: list[str] = []
+    limit = ABSTRACT_WORD_LIMITS.get(journal, DEFAULT_ABSTRACT_WORD_LIMIT)
+    if result.abstract_words is not None and result.abstract_words > limit:
+        messages.append(
+            f"abstract is {result.abstract_words:,} words; "
+            f"{JOURNALS[journal][0]} allows at most {limit}"
+        )
+    if result.key_points is not None:
+        if len(result.key_points) > MAX_KEY_POINTS:
+            messages.append(
+                f"{len(result.key_points)} key points; AGU allows at most "
+                f"{MAX_KEY_POINTS}"
+            )
+        for index, point in enumerate(result.key_points, 1):
+            if len(point) > MAX_KEY_POINT_CHARACTERS:
+                messages.append(
+                    f"key point {index} is {len(point)} characters; the limit "
+                    f"is {MAX_KEY_POINT_CHARACTERS}"
+                )
+    return messages
 
 
 def report_result(result: CountResult, journal: str) -> float:
@@ -1254,30 +1657,13 @@ def report_result(result: CountResult, journal: str) -> float:
         print("Details:")
         for detail in result.details:
             print(f"  - {detail}")
-    if result.warnings:
+    warnings = list(result.warnings) + sub_limit_warnings(result, journal)
+    if warnings:
         print("Warnings:")
-        for warning in result.warnings:
+        for warning in warnings:
             print(f"  - {warning}")
     print()
     return result.total_pu
-
-
-def report(
-    words: int,
-    figures: int,
-    tables: int,
-    journal: str,
-    source_kind: str,
-    notes: list[str],
-) -> float:
-    """Compatibility wrapper around the original report function."""
-    return report_result(CountResult(
-        words=words,
-        figures=figures,
-        tables=tables,
-        source_kind=source_kind,
-        details=notes,
-    ), journal)
 
 
 def list_manuscript_files(directory: str = ".") -> list[str]:
@@ -1293,15 +1679,29 @@ def list_manuscript_files(directory: str = ".") -> list[str]:
     ]
 
 
-def choose_file_interactively(directory: str = ".") -> str | None:
+def choose_file_interactively(
+    directory: str = ".", force_pdf: bool = False
+) -> tuple[str | None, str]:
+    """Prompt for a manuscript.
+
+    Returns ``(path, reason)`` where reason is ``"selected"``, ``"quit"`` when
+    the user deliberately backed out, ``"empty"`` when the directory holds no
+    manuscripts, or ``"aborted"`` on EOF/interrupt.  The caller needs the
+    distinction because quitting on purpose is not a failure, while being run
+    non-interactively with no argument is.
+    """
     files = list_manuscript_files(directory)
     if not files:
-        print(f"No .tex or .pdf files found in {os.path.abspath(directory)}")
-        return None
-    print(f"\n.tex / .pdf files in {os.path.abspath(directory)}:\n")
+        print(f"No .tex, .latex or .pdf files found in {os.path.abspath(directory)}")
+        return None, "empty"
+    print(f"\n.tex / .latex / .pdf files in {os.path.abspath(directory)}:\n")
     for index, path in enumerate(files, 1):
         sibling = ""
-        if path.lower().endswith(".pdf") and os.path.isfile(os.path.splitext(path)[0] + ".tex"):
+        if (
+            not force_pdf
+            and path.lower().endswith(".pdf")
+            and os.path.isfile(os.path.splitext(path)[0] + ".tex")
+        ):
             sibling = "  (matching .tex will be used)"
         print(f"  {index:>2}. {os.path.basename(path)}{sibling}")
     while True:
@@ -1309,11 +1709,11 @@ def choose_file_interactively(directory: str = ".") -> str | None:
             choice = input(f"\nSelect a file [1-{len(files)}] (q to quit): ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
-            return None
+            return None, "aborted"
         if choice.lower() in {"q", "quit", "exit"}:
-            return None
+            return None, "quit"
         if choice.isdigit() and 1 <= int(choice) <= len(files):
-            return files[int(choice) - 1]
+            return files[int(choice) - 1], "selected"
         print("Invalid selection.")
 
 
@@ -1322,7 +1722,7 @@ def _non_negative(parser: argparse.ArgumentParser, name: str, value: int | None)
         parser.error(f"{name} must be non-negative")
 
 
-def main(argv: list[str] | None = None) -> None:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Estimate AGU (GRL/JGR) publication units from .tex/.pdf."
     )
@@ -1355,12 +1755,15 @@ def main(argv: list[str] | None = None) -> None:
         _non_negative(parser, "--" + name.replace("_", "-"), getattr(args, name))
 
     path = args.file
+    reason = "selected"
     if path is None:
-        path = choose_file_interactively(".")
+        path, reason = choose_file_interactively(".", force_pdf=args.force_pdf)
     elif os.path.isdir(path):
-        path = choose_file_interactively(path)
+        path, reason = choose_file_interactively(path, force_pdf=args.force_pdf)
     if path is None:
-        return
+        # Backing out on purpose is not an error; being run with no argument
+        # and no usable input is.
+        return 0 if reason == "quit" else 2
     if not os.path.isfile(path):
         parser.error(f"file not found: {path}")
     extension = os.path.splitext(path)[1].lower()
@@ -1390,7 +1793,10 @@ def main(argv: list[str] | None = None) -> None:
         else:
             parser.error("unsupported file type: expected .tex, .latex, or .pdf")
     except (RuntimeError, ValueError) as exc:
-        parser.error(str(exc))
+        # A corrupt PDF or a missing dependency is a runtime failure, not CLI
+        # misuse, so it should not print an argparse usage dump.
+        print(f"{parser.prog}: error: {exc}", file=sys.stderr)
+        return 2
 
     if args.words is not None:
         result.words = result.word_min = result.word_max = args.words
@@ -1402,8 +1808,34 @@ def main(argv: list[str] | None = None) -> None:
         result.tables = args.tables
         result.details.append(f"table count manually overridden to {args.tables}")
 
+    if args.words is not None and args.figures is not None and args.tables is not None:
+        # Every input to the PU formula is now authoritative, so extraction
+        # uncertainty no longer applies.  Leaving it in place would tell the
+        # user to supply the counts they have just supplied.
+        result.confidence = "high"
+        result.warnings = []
+        result.details = [
+            detail for detail in result.details
+            if "uncertainty" not in detail and "authoritative" not in detail
+        ]
+        result.details.append(
+            "all counts were supplied manually; extraction uncertainty does "
+            "not apply"
+        )
+
     report_result(result, args.journal)
+    return _exit_code_for(result, args.journal)
+
+
+def _exit_code_for(result: CountResult, journal: str) -> int:
+    """0 within limit, 1 over, 3 uncertain -- so this can gate a pipeline."""
+    _, status = _status_for(result, journal)
+    if status.startswith("UNCERTAIN"):
+        return 3
+    if "OVER" in status or "ABOVE" in status:
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -15,9 +15,19 @@ The policy constants follow AGU's current
 - Exclude title metadata, key points, keywords, Plain Language Summary, table
   cells, Open Research/Data Availability, references, and supporting information.
 - GRL Research Letters have a hard maximum of 12 PU.
-- JGR research articles use 25 PU as the overlength threshold. Whether a fee is
-  charged depends on the journal and Open Access status; this script does not
-  infer fees.
+- JGR research articles use 25 PU as the overlength threshold. This script
+  reports length only and never infers a fee: AGU waives base publication and
+  excess page fees for Open Access articles, and its fully gold Open Access
+  journals (GRL among them) have no excess page fee at all.
+
+AGU does not publish a counting *method*. Its submission system computes the
+publication unit total from word, figure and table counts that **you type in**,
+so this script estimates an input to that calculation rather than reproducing an
+official algorithm. AGU's own pages also state slightly different
+inclusion/exclusion lists; this script follows the fullest of them, the
+[publication fees page](https://www.agu.org/publications/authors/journals/publication-fees),
+which is the only one that mentions acknowledgments, table captions and
+equations.
 
 ## Requirements
 
@@ -51,8 +61,30 @@ given. The publication-unit calculation itself is journal-independent;
 |---|---|---|
 | `grl` | GRL Research Letter | Inclusive hard cap of 12 PU. |
 | `jgr` | JGR research article | Reports whether the result is above the 25-PU threshold; it does not infer fees. |
-| `commentary` | AGU Commentary | Hard cap of 6 PU and no more than two figures/tables combined. |
+| `commentary` | AGU Commentary | Hard cap of 6 PU and no more than two figures/tables combined. Both are reported. |
 | `frontier` | GRL Frontier article | Hard cap of 19 PU. |
+| `review` | Review article | 30 PU is the recommended length and the excess-length threshold. |
+| `comment` | Comment on a published paper | About 5 PU (roughly two published pages). |
+| `reply` | Reply to a Comment | Hard cap of 5 PU. |
+| `techreport` | Technical Reports: Data / Methods | Hard cap of 13 PU. |
+
+Limits that are not measured in publication units are reported as warnings
+rather than verdicts: the abstract limit (150 words for GRL and GRL Frontier
+articles, 250 elsewhere) and the key-point limits (at most three, each at most
+140 characters). These are checked only for LaTeX input, where the abstract and
+key points can be isolated; for PDF input they are skipped rather than guessed.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Within the limit, at or below the threshold, or the file picker was quit deliberately. |
+| 1 | Over a hard cap, or above a threshold. |
+| 2 | Usage error, unreadable file, no manuscripts found, or the picker got no input (for example when run non-interactively with no argument). |
+| 3 | Uncertain: the estimated range crosses the limit. |
+
+Running `python agu_pu.py` with no argument lists the `.tex`, `.latex` and
+`.pdf` files in the current directory and prompts for one.
 
 ### Options
 
@@ -60,7 +92,8 @@ given. The publication-unit calculation itself is journal-independent;
 |---|---|
 | `--words N` | Use an authoritative manual word count. |
 | `--figures N`, `--tables N` | Override detected display-element counts. |
-| `--words-per-cite N` | Force a contribution per citation key. By default compiled `.bbl` labels are used, with a 2-4 word range for unresolved keys. |
+| (all three together) | Supplying `--words`, `--figures` *and* `--tables` makes every input to the formula authoritative, so extraction warnings are dropped and the confidence becomes `HIGH`. Supplying only some of them leaves the parser's uncertainty in place, because the remaining counts still came from the parser. |
+| `--words-per-cite N` | Force a contribution per citation key, bypassing `.bbl` label resolution entirely. By default compiled `.bbl` labels are used, with a 2-4 word range for unresolved keys. `0` excludes citations altogether and is reported as a warning, because AGU counts them. |
 | `--words-per-eq N` | Set the TeX math contribution; default is one word per inline span, equation, or top-level aligned row. |
 | `--include-pls` | Include the PLS for comparison, although AGU excludes it. |
 | `--force-pdf` | Analyze the PDF even when matching LaTeX exists. |
@@ -74,8 +107,20 @@ It strips comments before expanding includes, understands both template
 metadata styles, keeps acknowledgments and appendices, and counts only active
 figure/table environments.
 
+Supporting information is excluded even when it lives in the same `.tex` file:
+everything from `\supportinginfo` onwards is dropped, and floats captioned
+`Figure S1`/`Table S1` are not counted as display elements.
+
+Citation cost is taken from the compiled `.bbl`. The AGU class defaults to
+`apacite`, whose short form hides "et al." inside macros; `plainnat` and
+`agufull` instead append the full author list after the year. Both are handled
+so that a citation costs what AGU actually prints.
+
 LaTeX still cannot expand arbitrary custom macros or conditionals. Unresolved
 citations therefore produce a word range rather than a false claim of exactness.
+Malformed input — an unbalanced brace, an unmatched `$`, a missing `\input`
+target — is reported as a warning and lowers the confidence to `MEDIUM` instead
+of silently truncating the count.
 
 The PDF parser uses coordinates, columns, font information, image rectangles,
 and table detection. For published AGU/Wiley layouts it separates first-page
@@ -83,6 +128,12 @@ sidebars, running headers, figure artwork, references, acknowledgments, and
 appendices. PDF font encoding and formula fragmentation still introduce small
 uncertainty, which is shown as a PU range. If that range crosses a journal limit,
 the script reports `UNCERTAIN` instead of declaring the paper within or over.
+
+**The PDF path is known to be less reliable than the LaTeX path and is being
+reworked.** It over-counts a draft manuscript's title block, it does not
+recognise every published AGU header style, and it misses tables whose captions
+follow Wiley's `Table 1`-on-its-own-line convention. Prefer LaTeX source, or
+`--words`, for any submission decision.
 
 PDF confidence levels have the following meaning:
 
@@ -99,7 +150,9 @@ count supplied by the submission system with `--words`.
 ## Included validation material
 
 The tracked synthetic manuscript, `dummy_grl.tex`, exercises all major counted
-and excluded categories and currently estimates to about 7.66 PU.
+and excluded categories and currently estimates to 7.662 PU (2,331 words, two
+figures, one table). Its abstract is deliberately 163 words, so it also
+demonstrates the GRL abstract-limit warning.
 
 Copyrighted validation papers may be placed locally under `example/`. PDFs in
 that directory are ignored by Git and must not be committed or redistributed.
@@ -110,3 +163,6 @@ Run all tests with:
 ```powershell
 python -m unittest discover -s tests -v
 ```
+
+The suite resolves its fixtures relative to the repository, so it can be run
+from any working directory.

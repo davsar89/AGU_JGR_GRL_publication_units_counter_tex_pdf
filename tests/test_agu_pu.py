@@ -1,13 +1,23 @@
 import contextlib
 import io
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 import pymupdf
 
 import agu_pu
+
+# Fixtures are resolved from the repository, not the working directory, so the
+# suite passes when run from anywhere.
+DUMMY_TEX = str(REPO_ROOT / "dummy_grl.tex")
+DUMMY_PDF = str(REPO_ROOT / "dummy_grl.pdf")
 
 
 class LatexCountingTests(unittest.TestCase):
@@ -87,8 +97,37 @@ class LatexCountingTests(unittest.TestCase):
         self.assertEqual(result.word_min, result.word_max)
 
     def test_natbib_citeauthoryear_label_uses_short_author_and_year(self):
-        label = r"\protect\citeauthoryear{Smith et~al.}{Smith, Jones, and Doe}{2020}"
+        # natbib documents the three arguments as {full}{short}{year}
+        # (natbib.pdf s8.3); apacite.bst emits them in that order too.
+        label = r"\protect\citeauthoryear{Smith, Jones, and Doe}{Smith et~al.}{2020}"
         self.assertEqual(agu_pu._label_word_count(label), 4)
+
+    def test_apacite_short_form_macros_are_expanded(self):
+        # Real apacite .bbl output: the short form hides "et al." inside
+        # \BOthers, so stripping macros blindly would count 1 word where AGU
+        # prints "(Smith et al., 2020)".
+        label = (
+            r"\citeauthoryear {%" "\n"
+            r"Smith%" "\n"
+            r", Jones%" "\n"
+            r"\BCBL {}\ \BBA {} Lee%" "\n"
+            r"}{%" "\n"
+            r"Smith%" "\n"
+            r"\ \protect \BOthers {.}}{%" "\n"
+            r"{\protect \APACyear {2020}}%" "\n"
+            r"}"
+        )
+        self.assertEqual(agu_pu._label_word_count(label), 4)
+
+    def test_plainnat_full_author_tail_is_not_counted(self):
+        # plainnat/agufull build the label as short(year)full; only the part
+        # through the year is printed for a subsequent citation.
+        label = r"{\textit{Smith et~al.}(2020)\textit{Smith, Jones, and Lee}}"
+        self.assertEqual(agu_pu._label_word_count(label), 4)
+
+    def test_corporate_author_parenthesis_does_not_truncate_before_year(self):
+        label = r"{NOAA (National Oceanic and Atmospheric Administration)(2020)}"
+        self.assertEqual(agu_pu._label_word_count(label), 7)
 
     def test_unresolved_citation_has_range(self):
         source = r"\begin{document}Text \citep{missing}.\end{document}"
@@ -122,7 +161,7 @@ class LatexCountingTests(unittest.TestCase):
         self.assertEqual((excluded.words, included.words), (1, 3))
 
     def test_dummy_manuscript_regression(self):
-        result = agu_pu.analyze_latex_file("dummy_grl.tex")
+        result = agu_pu.analyze_latex_file(DUMMY_TEX)
         self.assertEqual((result.figures, result.tables), (2, 1))
         self.assertEqual(result.words, 2331)
         self.assertFalse(result.warnings)
@@ -162,7 +201,7 @@ class ReportingTests(unittest.TestCase):
     def test_manual_word_override_is_exact(self):
         stream = io.StringIO()
         with contextlib.redirect_stdout(stream):
-            agu_pu.main(["dummy_grl.tex", "--words", "1000"])
+            agu_pu.main([DUMMY_TEX, "--words", "1000"])
         output = stream.getvalue()
         self.assertIn("1,000", output)
         self.assertIn("word count manually overridden", output)
@@ -170,7 +209,7 @@ class ReportingTests(unittest.TestCase):
     def test_negative_override_is_rejected(self):
         with contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit) as raised:
-                agu_pu.main(["dummy_grl.tex", "--figures", "-1"])
+                agu_pu.main([DUMMY_TEX, "--figures", "-1"])
         self.assertEqual(raised.exception.code, 2)
 
 
@@ -301,22 +340,414 @@ class PDFCountingTests(unittest.TestCase):
                 agu_pu.analyze_pdf("anything.pdf")
 
     def test_local_published_pdf_integration_when_available(self):
-        papers = list(Path("example").glob("*.pdf"))
+        # The former assertions here (figures == 10, 29.15 <= PU <= 29.45) were
+        # baselined against a private PDF using code that is now known to have
+        # miscounted, so they were evidence of nothing.  Until the Stage 2 PDF
+        # rewrite lands and real published papers are placed in example/, only
+        # assert what must hold for any AGU article.
+        papers = list((REPO_ROOT / "example").glob("*.pdf"))
         if not papers:
             self.skipTest("local copyrighted validation PDF is not present")
         result = agu_pu.analyze_pdf(str(papers[0]))
-        self.assertEqual((result.figures, result.tables), (10, 0))
-        self.assertEqual(result.confidence, "high")
-        self.assertGreaterEqual(result.total_pu, 29.15)
-        self.assertLessEqual(result.total_pu, 29.45)
-        self.assertGreater(result.min_pu, 25)
+        self.assertGreater(result.words, 0)
+        self.assertLessEqual(result.word_min, result.words)
+        self.assertGreaterEqual(result.word_max, result.words)
 
     def test_tracked_dummy_pdf_range_contains_latex_result(self):
-        pdf = agu_pu.analyze_pdf("dummy_grl.pdf")
-        tex = agu_pu.analyze_latex_file("dummy_grl.tex")
+        pdf = agu_pu.analyze_pdf(DUMMY_PDF)
+        tex = agu_pu.analyze_latex_file(DUMMY_TEX)
         self.assertEqual(pdf.confidence, "medium")
         self.assertLessEqual(pdf.min_pu, tex.total_pu)
         self.assertGreaterEqual(pdf.max_pu, tex.total_pu)
+
+
+class SilentTruncationTests(unittest.TestCase):
+    """Constructs that used to delete the rest of the manuscript in silence."""
+
+    def setUp(self):
+        self.source = Path(DUMMY_TEX).read_text(encoding="utf-8")
+        self.labels = agu_pu.extract_bibitem_labels(self.source)
+
+    def count(self, text):
+        return agu_pu.analyze_latex(
+            text, labels=agu_pu.extract_bibitem_labels(text)
+        )
+
+    def test_percent_encoded_url_does_not_truncate_the_document(self):
+        mutated = self.source.replace(
+            r"\section{Data and Methods}",
+            "See \\url{https://example.org/get?a=1%26b=2}.\n"
+            r"\section{Data and Methods}",
+        )
+        # "See" plus the sentence period survive; nothing else is lost.
+        self.assertEqual(self.count(mutated).words, 2332)
+
+    def test_row_spacing_is_not_parsed_as_display_math(self):
+        mutated = self.source.replace(
+            "Eastern boundary upwelling systems",
+            "Eastern \\\\[4pt] boundary upwelling systems",
+        )
+        self.assertEqual(self.count(mutated).words, 2331)
+
+    def test_display_math_after_a_line_break_still_counts(self):
+        source = r"\begin{document}alpha beta \\\[ x=1 \] gamma\end{document}"
+        result = agu_pu.analyze_latex(source, words_per_cite=2)
+        # three prose words plus one equation word
+        self.assertEqual(result.words, 4)
+
+    def test_unmatched_dollar_warns_instead_of_swallowing_the_tail(self):
+        source = r"\begin{document}one two $ three four five\end{document}"
+        result = agu_pu.analyze_latex(source, words_per_cite=2)
+        self.assertTrue(any("$" in w for w in result.warnings))
+        self.assertEqual(result.confidence, "medium")
+
+    def test_percent_inside_verbatim_is_not_a_comment(self):
+        source = (
+            "\\begin{document}\n\\begin{verbatim}\n"
+            "modulo = 50 % 7 and these words survive\n"
+            "\\end{verbatim}\nafter\n\\end{document}"
+        )
+        # modulo/50/7/and/these/words/survive + "after"; "=" and "%" are not
+        # alphanumeric tokens and never counted.
+        self.assertEqual(agu_pu.analyze_latex(source, words_per_cite=2).words, 8)
+
+    def test_missing_input_target_is_reported(self):
+        source = r"\begin{document}kept \input{sections/nowhere}\end{document}"
+        with tempfile.TemporaryDirectory() as directory:
+            main = Path(directory) / "main.tex"
+            main.write_text(source, encoding="utf-8")
+            result = agu_pu.analyze_latex_file(str(main))
+        self.assertTrue(any("not found" in w for w in result.warnings))
+        self.assertEqual(result.confidence, "medium")
+
+
+class SupportingInformationTests(unittest.TestCase):
+    def test_supportinginfo_command_ends_the_counted_manuscript(self):
+        source = (
+            r"\begin{document}" "\n"
+            "main text words here\n"
+            r"\supportinginfo{Title}" "\n"
+            + ("supporting information prose " * 50) + "\n"
+            r"\begin{figure}\caption{Figure S1. si}\end{figure}" "\n"
+            r"\begin{table}\caption{Table S1. si}\end{table}" "\n"
+            r"\end{document}"
+        )
+        result = agu_pu.analyze_latex(source, words_per_cite=2)
+        self.assertEqual(result.words, 4)
+        self.assertEqual((result.figures, result.tables), (0, 0))
+
+    def test_supplementary_captions_are_not_display_elements(self):
+        source = (
+            r"\begin{document}" "\n"
+            r"\begin{figure}\caption{Figure 1. counted}\end{figure}" "\n"
+            r"\begin{figure}\caption{Figure S2. supplementary}\end{figure}" "\n"
+            r"\end{document}"
+        )
+        result = agu_pu.analyze_latex(source, words_per_cite=2)
+        self.assertEqual(result.figures, 1)
+
+
+class SectionExclusionTests(unittest.TestCase):
+    BODY = (
+        r"\begin{document}" "\n"
+        "body one two\n"
+        r"\section*{%s}" "\n"
+        "excluded alpha beta\n"
+        r"\subsection*{Data Availability}" "\n"
+        "excluded gamma delta\n"
+        r"\subsection*{Software}" "\n"
+        "excluded epsilon zeta\n"
+        r"\section{Results}" "\n"
+        "counted eta theta\n"
+        r"\end{document}"
+    )
+
+    def test_nested_subsections_stay_excluded(self):
+        result = agu_pu.analyze_latex(self.BODY % "Open Research", words_per_cite=2)
+        # body(3) + "Results"(1) + counted(3)
+        self.assertEqual(result.words, 7)
+
+    def test_heading_variants_are_excluded(self):
+        for title in (
+            "Open Research", "Open Research Section", "Open Research:",
+            "Data Availability Statement", "Code and Data Availability",
+            "Data and Software Availability",
+        ):
+            source = (
+                r"\begin{document}keep \section*{" + title
+                + r"}one two three four five\end{document}"
+            )
+            with self.subTest(title=title):
+                self.assertEqual(
+                    agu_pu.analyze_latex(source, words_per_cite=2).words, 1
+                )
+
+    def test_ordinary_sections_are_still_counted(self):
+        source = (
+            r"\begin{document}keep \section*{Author Contributions}"
+            r"one two three\end{document}"
+        )
+        self.assertEqual(agu_pu.analyze_latex(source, words_per_cite=2).words, 6)
+
+    def test_subsection_level_excluded_heading_is_removed(self):
+        source = (
+            r"\begin{document}keep \subsection*{Open Research}"
+            r"one two three\end{document}"
+        )
+        self.assertEqual(agu_pu.analyze_latex(source, words_per_cite=2).words, 1)
+
+
+class ExcludedContentIsLengthInvariantTests(unittest.TestCase):
+    """Doubling any excluded region must not change the counted words.
+
+    This is the assertion that would have caught the original defects: it does
+    not depend on a magic expected total, only on the exclusion actually
+    happening.
+    """
+
+    TEMPLATE = (
+        r"\begin{document}" "\n"
+        r"\begin{keypoints}\item %(kp)s\end{keypoints}" "\n"
+        r"\begin{abstract}abstract words\end{abstract}" "\n"
+        r"\section*{Plain Language Summary}%(pls)s" "\n"
+        r"\section{Introduction}real body words" "\n"
+        r"\begin{table}\caption{Cap}\begin{tabular}{ll}%(cell)s\end{tabular}"
+        r"\end{table}" "\n"
+        r"\section*{Open Research}%(open)s" "\n"
+        r"\begin{thebibliography}{}\bibitem{a}%(bib)s\end{thebibliography}" "\n"
+        r"\end{document}"
+    )
+
+    def render(self, factor):
+        filler = " ".join(["filler"] * (5 * factor))
+        return self.TEMPLATE % {
+            "kp": filler, "pls": filler, "cell": filler,
+            "open": filler, "bib": filler,
+        }
+
+    def test_excluded_regions_do_not_affect_the_count(self):
+        short = agu_pu.analyze_latex(self.render(1), words_per_cite=2)
+        long = agu_pu.analyze_latex(self.render(20), words_per_cite=2)
+        self.assertEqual(short.words, long.words)
+
+
+class PolicyAndCliTests(unittest.TestCase):
+    def test_commentary_reports_both_pu_and_element_violations(self):
+        result = agu_pu.CountResult(
+            words=20000, figures=3, tables=0, source_kind="test"
+        )
+        _, status = agu_pu._status_for(result, "commentary")
+        self.assertIn("OVER limit", status)
+        self.assertIn("display-element", status)
+
+    def test_count_result_keeps_total_inside_its_range(self):
+        for words, low, high in ((100, 150, 160), (100, 150, None), (100, 50, 80)):
+            with self.subTest(words=words, low=low, high=high):
+                result = agu_pu.CountResult(
+                    words=words, word_min=low, word_max=high,
+                    figures=0, tables=0, source_kind="test",
+                )
+                self.assertLessEqual(result.word_min, result.words)
+                self.assertLessEqual(result.words, result.word_max)
+                self.assertLessEqual(result.min_pu, result.total_pu)
+                self.assertLessEqual(result.total_pu, result.max_pu)
+
+    def test_added_agu_paper_types(self):
+        for journal, limit in (
+            ("review", 30), ("comment", 5), ("reply", 5), ("techreport", 13),
+        ):
+            with self.subTest(journal=journal):
+                self.assertEqual(agu_pu.JOURNALS[journal][2], limit)
+
+    def test_abstract_over_grl_limit_is_reported(self):
+        result = agu_pu.analyze_latex_file(DUMMY_TEX)
+        self.assertEqual(result.abstract_words, 163)
+        self.assertTrue(agu_pu.sub_limit_warnings(result, "grl"))
+        self.assertFalse(agu_pu.sub_limit_warnings(result, "jgr"))
+
+    def test_key_point_limits_are_reported(self):
+        result = agu_pu.CountResult(
+            words=10, figures=0, tables=0, source_kind="test",
+            key_points=["a", "b", "c", "d", "x" * 200],
+        )
+        messages = agu_pu.sub_limit_warnings(result, "grl")
+        self.assertTrue(any("key points" in m for m in messages))
+        self.assertTrue(any("characters" in m for m in messages))
+
+    def test_sub_limits_are_skipped_when_not_recoverable(self):
+        result = agu_pu.CountResult(
+            words=10, figures=0, tables=0, source_kind="test"
+        )
+        self.assertEqual(agu_pu.sub_limit_warnings(result, "grl"), [])
+
+    def test_exit_code_signals_over_limit(self):
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream):
+            within = agu_pu.main([DUMMY_TEX])
+            over = agu_pu.main([DUMMY_TEX, "--words", "20000"])
+        self.assertEqual(within, 0)
+        self.assertEqual(over, 1)
+
+    def test_manual_override_clears_extraction_uncertainty(self):
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream):
+            agu_pu.main([
+                DUMMY_PDF, "--force-pdf", "--words", "2400",
+                "--figures", "2", "--tables", "1",
+            ])
+        output = stream.getvalue()
+        self.assertIn("Confidence: HIGH", output)
+        self.assertNotIn("authoritative", output)
+
+    def test_words_per_cite_does_not_claim_a_bibliography_failure(self):
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream):
+            agu_pu.main([DUMMY_TEX, "--words-per-cite", "2"])
+        self.assertNotIn("0 resolved from bibliography labels", stream.getvalue())
+
+    def test_zero_words_per_cite_warns_that_citations_were_dropped(self):
+        result = agu_pu.analyze_latex_file(DUMMY_TEX, words_per_cite=0)
+        self.assertTrue(any("citation" in w for w in result.warnings))
+
+
+class InteractiveChooserTests(unittest.TestCase):
+    """`python agu_pu.py` with no argument shows a file picker."""
+
+    def choose(self, replies, directory=None, force_pdf=False):
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream):
+            with mock.patch("builtins.input", side_effect=replies):
+                result = agu_pu.choose_file_interactively(
+                    directory or str(REPO_ROOT), force_pdf=force_pdf
+                )
+        return result, stream.getvalue()
+
+    def test_listing_offers_the_tracked_manuscripts(self):
+        (path, reason), output = self.choose(["2"])
+        self.assertEqual(reason, "selected")
+        self.assertIn("dummy_grl.pdf", output)
+        self.assertIn("dummy_grl.tex", output)
+        self.assertTrue(path.endswith(".tex"))
+
+    def test_selecting_a_pdf_notes_the_sibling_tex(self):
+        (path, _), output = self.choose(["1"])
+        self.assertIn("matching .tex will be used", output)
+        self.assertTrue(path.endswith(".pdf"))
+
+    def test_force_pdf_does_not_promise_the_sibling_tex(self):
+        _, output = self.choose(["1"], force_pdf=True)
+        self.assertNotIn("matching .tex will be used", output)
+
+    def test_invalid_input_reprompts(self):
+        (path, reason), output = self.choose(["99", "abc", "2"])
+        self.assertEqual(output.count("Invalid selection."), 2)
+        self.assertEqual(reason, "selected")
+        self.assertTrue(path.endswith(".tex"))
+
+    def test_quit_is_not_an_error(self):
+        (path, reason), _ = self.choose(["q"])
+        self.assertIsNone(path)
+        self.assertEqual(reason, "quit")
+
+    def test_eof_is_reported_as_aborted(self):
+        (path, reason), _ = self.choose(EOFError())
+        self.assertIsNone(path)
+        self.assertEqual(reason, "aborted")
+
+    def test_empty_directory_is_reported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (path, reason), output = self.choose([], directory=directory)
+        self.assertIsNone(path)
+        self.assertEqual(reason, "empty")
+        self.assertIn("No .tex", output)
+
+    def test_main_with_no_argument_analyses_the_chosen_file(self):
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream):
+            with mock.patch(
+                "agu_pu.choose_file_interactively",
+                return_value=(DUMMY_TEX, "selected"),
+            ):
+                code = agu_pu.main([])
+        self.assertEqual(code, 0)
+        self.assertIn("7.662 PU", stream.getvalue())
+
+    def test_main_exit_codes_for_abandoned_selection(self):
+        for reason, expected in (("quit", 0), ("aborted", 2), ("empty", 2)):
+            with self.subTest(reason=reason):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    with mock.patch(
+                        "agu_pu.choose_file_interactively",
+                        return_value=(None, reason),
+                    ):
+                        self.assertEqual(agu_pu.main([]), expected)
+
+
+class LatexHygieneTests(unittest.TestCase):
+    def test_bare_tabular_cells_are_excluded(self):
+        source = (
+            r"\begin{document}keep \begin{tabular}{lcr}"
+            r"x & y & z \\ p & q & r \\ \end{tabular}\end{document}"
+        )
+        self.assertEqual(agu_pu.analyze_latex(source, words_per_cite=2).words, 1)
+
+    def test_footnote_text_is_not_counted(self):
+        source = r"\begin{document}main text here\footnote{not counted}\end{document}"
+        self.assertEqual(agu_pu.analyze_latex(source, words_per_cite=2).words, 3)
+
+    def test_macro_definitions_do_not_leak_their_bodies(self):
+        for definition in (
+            r"\newcommand{\ncar}[1]{National Center for Atmospheric Research}",
+            r"\def\ncar{National Center for Atmospheric Research}",
+        ):
+            with self.subTest(definition=definition):
+                source = r"\begin{document}keep " + definition + r"\end{document}"
+                self.assertEqual(
+                    agu_pu.analyze_latex(source, words_per_cite=2).words, 1
+                )
+
+    def test_starred_spacing_commands_consume_their_argument(self):
+        source = r"\begin{document}\vspace*{12pt} real words here\end{document}"
+        self.assertEqual(agu_pu.analyze_latex(source, words_per_cite=2).words, 3)
+
+    def test_unnumbered_caption_text_is_counted(self):
+        source = (
+            r"\begin{document}\begin{figure}"
+            r"\caption*{Unnumbered caption words here.}\end{figure}\end{document}"
+        )
+        result = agu_pu.analyze_latex(source, words_per_cite=2)
+        self.assertEqual(result.words, 4)
+        self.assertEqual(result.figures, 1)
+
+    def test_text_between_two_document_environments_is_ignored(self):
+        source = (
+            "\\begin{document}first one\\end{document}\n"
+            "LEAKED WORDS HERE\n"
+            "\\begin{document}second\\end{document}"
+        )
+        self.assertEqual(agu_pu.analyze_latex(source, words_per_cite=2).words, 2)
+
+    def test_nested_matrix_rows_are_not_separate_equations(self):
+        source = (
+            "\\begin{document}\\begin{align}\n"
+            "A &= \\begin{pmatrix} a \\\\ b \\end{pmatrix} \\\\\n"
+            "C &= d\n\\end{align}\\end{document}"
+        )
+        self.assertEqual(agu_pu.analyze_latex(source, words_per_cite=1).words, 2)
+
+    def test_citation_nested_in_an_optional_note_is_counted(self):
+        _, keys, _, _, _ = agu_pu.process_citations(
+            r"text \citep[see][and \citealp{z}]{a,b}", 1
+        )
+        self.assertEqual(keys, 3)
+
+    def test_removed_legacy_wrappers_are_gone(self):
+        for name in (
+            "latex_word_count", "extract_pdf_text",
+            "pdf_word_count_and_floats", "report",
+        ):
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(agu_pu, name))
 
 
 if __name__ == "__main__":
