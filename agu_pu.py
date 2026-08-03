@@ -1139,6 +1139,131 @@ def analyze_latex_file(
 # ---------------------------------------------------------------------------
 
 
+def _block_is_bold(raw: dict) -> bool:
+    """Is the first span of this block bold?
+
+    Wiley sets every caption label bold and no running prose, so this is the
+    signal that separates "Table 1\\nProperties of ..." from "Table 2 shows
+    results of ...".
+    """
+    for line in raw.get("lines", []):
+        for span in line.get("spans", []):
+            if span.get("flags", 0) & 16:
+                return True
+            return bool(re.search(
+                r"(?i)(bold|black|semib|-bd\b|bx\d)", span.get("font", "")
+            ))
+    return False
+
+
+# A vector figure is a dense cluster of drawing primitives.  These thresholds
+# keep section rules, table rules and fraction bars from being mistaken for
+# artwork: a rule is one or two primitives, a plot is dozens.
+VECTOR_MIN_ITEMS = 12
+VECTOR_JOIN_PT = 6.0
+VECTOR_MIN_WIDTH_FRAC = 0.18
+VECTOR_MIN_HEIGHT_FRAC = 0.06
+VECTOR_MAX_PRIMITIVES = 20000
+# Labels in a plot's margin: short, and close to the drawn area.
+AXIS_LABEL_MARGIN = 26.0
+AXIS_LABEL_MAX_TOKENS = 6
+
+
+def _vector_artwork_regions(page) -> list[tuple[float, float, float, float]]:
+    """Bounding boxes of vector figures on ``page``.
+
+    PyMuPDF reports no image rectangle for a PDF/EPS figure, so without this
+    every axis label, tick label and panel letter counts as prose.  Measured on
+    a real AGU paper: 82 such blocks, 181 words, 0.36 PU.
+    """
+    try:
+        drawings = page.get_cdrawings()
+    except Exception:
+        return []
+    width, height = float(page.rect.width), float(page.rect.height)
+    rects: list[tuple[float, float, float, float]] = []
+    for item in drawings[:VECTOR_MAX_PRIMITIVES]:
+        rect = item.get("rect")
+        if rect is None:
+            continue
+        x0, y0, x1, y1 = (float(v) for v in rect)
+        if x1 - x0 <= 2 and y1 - y0 <= 2:
+            continue
+        if (x1 - x0) >= width * 0.95 and (y1 - y0) >= height * 0.95:
+            continue
+        rects.append((x0, y0, x1, y1))
+    if len(rects) < VECTOR_MIN_ITEMS:
+        return []
+
+    # Merge overlapping primitives into clusters.  Repeat until stable; the
+    # pass count is bounded so a pathological page cannot spin.
+    groups: list[list[float | int]] = []  # [x0, y0, x1, y1, count]
+    for x0, y0, x1, y1 in sorted(rects, key=lambda r: (r[1], r[0])):
+        for group in groups:
+            if (x0 <= group[2] + VECTOR_JOIN_PT
+                    and x1 >= group[0] - VECTOR_JOIN_PT
+                    and y0 <= group[3] + VECTOR_JOIN_PT
+                    and y1 >= group[1] - VECTOR_JOIN_PT):
+                group[0] = min(group[0], x0)
+                group[1] = min(group[1], y0)
+                group[2] = max(group[2], x1)
+                group[3] = max(group[3], y1)
+                group[4] += 1
+                break
+        else:
+            groups.append([x0, y0, x1, y1, 1])
+    for _ in range(3):
+        merged: list[list[float | int]] = []
+        for group in groups:
+            for other in merged:
+                if (group[0] <= other[2] + VECTOR_JOIN_PT
+                        and group[2] >= other[0] - VECTOR_JOIN_PT
+                        and group[1] <= other[3] + VECTOR_JOIN_PT
+                        and group[3] >= other[1] - VECTOR_JOIN_PT):
+                    other[0] = min(other[0], group[0])
+                    other[1] = min(other[1], group[1])
+                    other[2] = max(other[2], group[2])
+                    other[3] = max(other[3], group[3])
+                    other[4] += group[4]
+                    break
+            else:
+                merged.append(list(group))
+        if len(merged) == len(groups):
+            groups = merged
+            break
+        groups = merged
+
+    return [
+        (group[0], group[1], group[2], group[3])
+        for group in groups
+        if group[4] >= VECTOR_MIN_ITEMS
+        and group[2] - group[0] >= width * VECTOR_MIN_WIDTH_FRAC
+        and group[3] - group[1] >= height * VECTOR_MIN_HEIGHT_FRAC
+    ]
+
+
+def _caption_match(block: "PDFBlock") -> re.Match[str] | None:
+    """Match a caption start, requiring bold when the separator is weak."""
+    match = CAPTION_RE.match(block.text)
+    if not match:
+        return None
+    if match.group("sep") not in STRONG_CAPTION_SEPARATORS:
+        if not _block_is_bold(block.raw):
+            return None
+    return match
+
+
+def _caption_identity(match: re.Match[str]) -> tuple[str, str]:
+    """Return ``(kind, id)`` with the panel letter dropped.
+
+    "Figure 1a" and "Figure 1b" are one figure, and "Table 1\\nContinued"
+    repeats an element that has already been counted.
+    """
+    kind = "figure" if match.group("kind").lower().startswith(("figure", "fig")) \
+        else "table"
+    return kind, (match.group("sup") + match.group("seq")).upper()
+
+
 @dataclass
 class PDFBlock:
     page: int
@@ -1168,11 +1293,50 @@ class PDFBlock:
         return self.page, self.index
 
 
+# Display-element captions, as Wiley actually typesets them for AGU.
+#
+# Two real styles have to be accepted:
+#   "Figure 1. Map of the ALOFT detections ..."   (punctuation after the number)
+#   "Table 1\nProperties of the Six TGFs"          (number alone on its line)
+# while prose references to the same elements must be rejected:
+#   "Figure 3 demonstrates a robustness test ..."
+#   "Table 2 shows results of the MLA ..."
+#   "Figure 5, Panel (a). shows compatible altitudes ..."
+#
+# Deliberately case-sensitive, and the separator may not be a single space --
+# that is what separates a caption from a sentence that starts with the same
+# words.  ``panel`` is captured so "Figure 1a"/"Figure 1b" collapse to one
+# element rather than counting twice.
 CAPTION_RE = re.compile(
-    r"^\s*(Figure|Fig\.?|Table)\s+([A-Za-z]*\d+[A-Za-z]?)\s*[.:]",
-    re.IGNORECASE,
+    r"""^[ \t]*
+        (?P<kind>Figures?|Fig\.|FIGURES?|FIG\.|Tables?|TABLES?|Scheme|Plate|Movie)
+        [ \t ]*
+        (?P<sup>[A-Za-z]{0,2}?)(?P<seq>\d{1,3})
+        (?P<panel>[a-z](?:\s*[–,\-]\s*[a-z])?)?
+        [ \t]*
+        (?P<sep>[.:)|—–]|\r?\n|[ \t]{2,}|$)
+    """,
+    re.VERBOSE,
 )
+# A newline or run of spaces is a weaker signal than punctuation, so it is only
+# trusted when the label is bold -- which every real caption label is, and no
+# prose reference is.
+STRONG_CAPTION_SEPARATORS = {".", ":", ")", "|", "—", "–"}
 ACK_RE = re.compile(r"^\s*Acknowledg(?:e)?ments?\b", re.IGNORECASE)
+# ``(?![a-z])`` rather than ``\b`` so a run-in heading typeset as
+# "AbstractCoastal upwelling..." is still recognised.
+ABSTRACT_RE = re.compile(r"^\s*(?:Abstract|ABSTRACT)(?![a-z])")
+# Running feet.  AGU's draft template centres a dashed page number at ~0.91 of
+# the page height, just inside any fixed bottom-margin cut, so match the shape
+# instead of guessing a fraction.
+RUNNING_FOOT_RE = re.compile(
+    r"""^\s*(?:
+          [–—-]?\s*\d{1,4}\s*[–—-]?            # -3-  or  3
+        | \d{1,4}\s+of\s+\d{1,4}                # 3 of 9
+        | [A-Z][A-Z .,'’‐-]{2,}\s+\d{1,4}(?:\s+of\s+\d{1,4})?  # SMITH ET AL. 3
+    )\s*$""",
+    re.VERBOSE,
+)
 REF_RE = re.compile(
     r"^\s*(References|Bibliography)\b(?:\s*$|\s*\n)", re.IGNORECASE
 )
@@ -1241,15 +1405,15 @@ def _caption_groups(
     for page_blocks, width in zip(blocks_by_page, page_widths):
         starts: list[tuple[PDFBlock, re.Match[str]]] = []
         for block in page_blocks:
-            match = CAPTION_RE.match(block.text)
+            match = _caption_match(block)
             if match:
                 starts.append((block, match))
         starts.sort(key=lambda item: item[0].y0)
         for position, (start, match) in enumerate(starts):
-            identifier = match.group(2).upper()
+            kind, identifier = _caption_identity(match)
             if identifier.startswith("S"):
                 continue
-            if match.group(1).lower().startswith(("figure", "fig")):
+            if kind == "figure":
                 figures.add(identifier)
             else:
                 tables.add(identifier)
@@ -1292,6 +1456,7 @@ def analyze_pdf(
     page_widths: list[float] = []
     page_heights: list[float] = []
     image_rects: list[list[tuple[float, float, float, float]]] = []
+    vector_rects: list[list[tuple[float, float, float, float]]] = []
     table_rects: list[list[tuple[float, float, float, float]]] = []
 
     for page_number, page in enumerate(document):
@@ -1313,13 +1478,22 @@ def analyze_pdf(
                 raw=raw,
             ))
         blocks_by_page.append(page_blocks)
-        image_rects.append([
+        artwork = [
             tuple(float(value) for value in info["bbox"])
             for info in page.get_image_info(xrefs=True)
-        ])
+        ]
+        # Vector figures carry no image rectangle, so their axis and panel
+        # labels would otherwise be counted as manuscript prose.
+        vectors = _vector_artwork_regions(page)
+        artwork.extend(vectors)
+        image_rects.append(artwork)
+        vector_rects.append(vectors)
         detected_tables: list[tuple[float, float, float, float]] = []
+        # Use the same matcher that counts tables, so cell exclusion and table
+        # counting can never disagree about whether a page has a table.
         page_has_table_caption = any(
-            re.match(r"^\s*Table\s+[A-Za-z]*\d+", block.text, re.I)
+            (match := _caption_match(block)) is not None
+            and _caption_identity(match)[0] == "table"
             for block in page_blocks
         )
         if page_has_table_caption:
@@ -1362,19 +1536,28 @@ def analyze_pdf(
         for page_number, page_blocks in enumerate(blocks_by_page)
     )
     published_agu = published_header_pages >= 2 and not manuscript_agu
-    first_page = blocks_by_page[0] if blocks_by_page else []
+    # The Abstract anchors the main text column.  Published articles put it on
+    # the first page, but AGU's draft template gives the title, authors,
+    # affiliations and key points a page of their own and starts the abstract
+    # on page 2 -- so searching only page 1 silently counts the whole title
+    # block as prose (+183 words, +7.9%, on this repository's own fixture).
     abstract_blocks = [
         block
-        for block in first_page
-        if re.match(r"^\s*Abstract\b", block.text, re.I)
+        for page_blocks in blocks_by_page[:3]
+        for block in page_blocks
+        if ABSTRACT_RE.match(block.text)
     ]
     if abstract_blocks:
-        abstract_start = min(abstract_blocks, key=lambda block: block.y0)
+        abstract_start = min(
+            abstract_blocks, key=lambda block: (block.page, block.y0)
+        )
         main_x = abstract_start.x0
         first_body_y = abstract_start.y0
+        front_matter_page = abstract_start.page
     else:
         main_x = page_widths[0] * (0.26 if published_agu else 0.08)
         first_body_y = 0.10 * page_heights[0]
+        front_matter_page = 0
 
     caption_keys, figure_ids, table_ids = _caption_groups(
         blocks_by_page, main_x, page_widths
@@ -1411,6 +1594,8 @@ def analyze_pdf(
                 continue
             if block.y1 < height * 0.095 or block.y0 > height * 0.94:
                 continue
+            if block.y0 > height * 0.85 and RUNNING_FOOT_RE.match(block.text):
+                continue
             if block.x0 > width * 0.94:
                 continue
             if any(
@@ -1423,6 +1608,20 @@ def analyze_pdf(
                 for rect in table_rects[page_number]
             ):
                 continue
+            # Axis, tick and panel labels sit in the gutter just outside the
+            # plotted area, so they miss the artwork rectangle itself.  Only
+            # short fragments qualify -- real prose beside a figure is long.
+            # Uses a cheap split rather than count_tokens so that every
+            # count_tokens call still corresponds to a word that was counted.
+            if len(block.text.split()) <= AXIS_LABEL_MAX_TOKENS and any(
+                _rect_overlap_ratio(
+                    block.bbox,
+                    (rect[0] - AXIS_LABEL_MARGIN, rect[1] - AXIS_LABEL_MARGIN,
+                     rect[2] + AXIS_LABEL_MARGIN, rect[3] + AXIS_LABEL_MARGIN),
+                ) > 0.8
+                for rect in vector_rects[page_number]
+            ):
+                continue
 
             is_ack = bool(ACK_RE.match(block.text))
             in_main_column = block.x0 >= main_x - 5
@@ -1433,7 +1632,12 @@ def analyze_pdf(
             if published_agu and not in_main_column:
                 # First-page publication metadata and sidebars are excluded.
                 continue
-            if page_number == 0 and block.y0 < first_body_y - 2:
+            # Everything before the abstract is front matter: the title block,
+            # author list, affiliations, key points and corresponding-author
+            # line, all of which AGU excludes.
+            if page_number < front_matter_page:
+                continue
+            if page_number == front_matter_page and block.y0 < first_body_y - 2:
                 continue
 
             if in_main_column:
@@ -1542,8 +1746,32 @@ def analyze_pdf(
         warnings.append(
             "Draft-manuscript PDF extraction has wider uncertainty than LaTeX source"
         )
-    if not figure_ids and re.search(r"\bFigure\s+\d+", all_text):
-        warnings.append("Figure mentions were found but numbered captions were not isolated")
+    # A display element referred to in the prose but never matched as a caption
+    # is silently missing from the total.  Report it: a missed table is a whole
+    # publication unit, and this is exactly how the Wiley "Table 1<newline>"
+    # caption style went unnoticed.
+    for kind, found in (("Figure", figure_ids), ("Table", table_ids)):
+        mentioned = {
+            match.group(1)
+            for match in re.finditer(rf"\b{kind}s?\s+(\d{{1,3}})\b", all_text)
+        }
+        numeric = {int(value) for value in found if value.isdigit()}
+        # Papers routinely cite figures in *other* papers ("Figure 6 in that
+        # paper"), so a number above everything detected is not evidence of a
+        # miss.  A gap in the sequence, or nothing detected at all, is.
+        if numeric:
+            missing = sorted(
+                value for value in mentioned
+                if value.isdigit() and int(value) < max(numeric)
+                and value not in found
+            )
+        else:
+            missing = sorted(mentioned, key=int)
+        if missing:
+            warnings.append(
+                f"{kind} {', '.join(missing)} referred to in the text but no "
+                f"caption was matched; {len(found)} {kind.lower()}(s) counted"
+            )
 
     if verbose:
         layout_name = (

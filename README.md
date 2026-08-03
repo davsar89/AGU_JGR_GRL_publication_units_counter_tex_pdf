@@ -122,18 +122,26 @@ Malformed input — an unbalanced brace, an unmatched `$`, a missing `\input`
 target — is reported as a warning and lowers the confidence to `MEDIUM` instead
 of silently truncating the count.
 
-The PDF parser uses coordinates, columns, font information, image rectangles,
-and table detection. For published AGU/Wiley layouts it separates first-page
-sidebars, running headers, figure artwork, references, acknowledgments, and
-appendices. PDF font encoding and formula fragmentation still introduce small
-uncertainty, which is shown as a PU range. If that range crosses a journal limit,
-the script reports `UNCERTAIN` instead of declaring the paper within or over.
+The PDF parser uses coordinates, font information, image and vector-drawing
+rectangles, and table detection. For published AGU/Wiley layouts it separates
+first-page metadata rails, running heads and feet, figure artwork, table cells,
+references, acknowledgments, and appendices. PDF font encoding and formula
+fragmentation still introduce uncertainty, which is shown as a PU range. If that
+range crosses a journal limit, the script reports `UNCERTAIN` instead of
+declaring the paper within or over.
 
-**The PDF path is known to be less reliable than the LaTeX path and is being
-reworked.** It over-counts a draft manuscript's title block, it does not
-recognise every published AGU header style, and it misses tables whose captions
-follow Wiley's `Table 1`-on-its-own-line convention. Prefer LaTeX source, or
-`--words`, for any submission decision.
+Captions are matched in both styles Wiley uses — `Figure 1. Caption text` and
+`Table 1` with the title on the next line — and are distinguished from prose
+references to the same element (`Table 2 shows results…`) by the bold label that
+only real captions carry. Panel suffixes and `Continued` headers collapse onto
+the element they belong to, so `Figure 1a`/`Figure 1b` and a two-page table each
+count once. If a numbered element is referenced in the text but no caption is
+matched, that is reported as a warning rather than silently dropping a whole
+publication unit.
+
+**The LaTeX path remains the more accurate of the two**, because a PDF cannot
+reproduce LaTeX's "one word per inline `$…$`" rule and renders citations
+differently. For a threshold-critical submission use the source, or `--words`.
 
 PDF confidence levels have the following meaning:
 
@@ -154,9 +162,30 @@ and excluded categories and currently estimates to 7.662 PU (2,331 words, two
 figures, one table). Its abstract is deliberately 163 words, so it also
 demonstrates the GRL abstract-limit warning.
 
-Copyrighted validation papers may be placed locally under `example/`. PDFs in
-that directory are ignored by Git and must not be committed or redistributed.
-Optional integration tests skip cleanly when no local PDF fixture is present.
+Copyrighted validation papers may be placed locally under `examples/` (or
+`example/`). Both directories are ignored by Git; those papers must never be
+committed or redistributed. The integration tests pick up whatever is there and
+skip cleanly when the directory is empty, so a fresh clone still runs green.
+
+Those tests assert properties every published AGU article must have — the layout
+is recognised, front matter and references are outside the count, the vertical
+"Downloaded from …" banner is not counted, and no numbered figure or table is
+referenced without a matching caption — rather than numbers from one particular
+file. The PDF path was calibrated against three real papers spanning the header
+eras (JGR 2019, GRL 2024, JGR 2025).
+
+Two things that calibration established, against expectation:
+
+- Real AGU/Wiley articles are typeset as a **single wide column** with a narrow
+  metadata rail, not two body columns, so no multi-column reading-order handling
+  is needed.
+- Published papers are detected reliably from the running head; the header
+  carries the journal name and DOI in one block.
+
+Known remaining imprecision in the PDF path: a display equation split across
+several text fragments contributes a few words instead of one, and a small
+number of table cells can survive on complex layouts. Both inflate the estimate
+slightly; neither is silent, since the resulting range is reported.
 
 Run all tests with:
 

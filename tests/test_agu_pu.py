@@ -20,6 +20,18 @@ DUMMY_TEX = str(REPO_ROOT / "dummy_grl.tex")
 DUMMY_PDF = str(REPO_ROOT / "dummy_grl.pdf")
 
 
+def _local_papers():
+    """Real published AGU PDFs, if the user has put any here.
+
+    They are copyrighted and gitignored, so these tests skip on a clean clone.
+    Either spelling of the directory is accepted.
+    """
+    papers = []
+    for directory in ("examples", "example"):
+        papers.extend(sorted((REPO_ROOT / directory).glob("*.pdf")))
+    return papers
+
+
 class LatexCountingTests(unittest.TestCase):
     def test_current_template_metadata_and_pls_are_excluded(self):
         source = r"""
@@ -340,25 +352,82 @@ class PDFCountingTests(unittest.TestCase):
                 agu_pu.analyze_pdf("anything.pdf")
 
     def test_local_published_pdf_integration_when_available(self):
-        # The former assertions here (figures == 10, 29.15 <= PU <= 29.45) were
-        # baselined against a private PDF using code that is now known to have
-        # miscounted, so they were evidence of nothing.  Until the Stage 2 PDF
-        # rewrite lands and real published papers are placed in example/, only
-        # assert what must hold for any AGU article.
-        papers = list((REPO_ROOT / "example").glob("*.pdf"))
+        # Copyrighted papers are never committed, so these assertions describe
+        # properties every published AGU article must have rather than numbers
+        # from one specific file.  The former assertions (figures == 10,
+        # 29.15 <= PU <= 29.45) were baselined against a private PDF using code
+        # now known to have miscounted, so they were evidence of nothing.
+        papers = _local_papers()
         if not papers:
-            self.skipTest("local copyrighted validation PDF is not present")
-        result = agu_pu.analyze_pdf(str(papers[0]))
-        self.assertGreater(result.words, 0)
-        self.assertLessEqual(result.word_min, result.words)
-        self.assertGreaterEqual(result.word_max, result.words)
+            self.skipTest("local copyrighted validation PDFs are not present")
+        for paper in papers:
+            with self.subTest(paper=paper.name[:40]):
+                result = agu_pu.analyze_pdf(str(paper))
+                # A published Wiley/AGU layout must be recognised as such.
+                self.assertEqual(result.confidence, "high")
+                self.assertGreater(result.words, 1000)
+                self.assertGreaterEqual(result.figures, 1)
+                self.assertLessEqual(result.word_min, result.words)
+                self.assertGreaterEqual(result.word_max, result.words)
+                # Front matter, references and the vertical download banner
+                # must all be outside the count.
+                self.assertLess(result.words, 12000)
 
-    def test_tracked_dummy_pdf_range_contains_latex_result(self):
+    def test_local_papers_exclude_reference_and_front_matter_text(self):
+        papers = _local_papers()
+        if not papers:
+            self.skipTest("local copyrighted validation PDFs are not present")
+        counted = []
+        real = agu_pu.count_tokens
+        try:
+            agu_pu.count_tokens = lambda t: (counted.append(t), real(t))[1]
+            agu_pu.analyze_pdf(str(papers[0]))
+        finally:
+            agu_pu.count_tokens = real
+        body = "\n".join(counted)
+        for banned in ("Downloaded from", "Key Points:", "Correspondence to:",
+                       "Citation:", "This article has been accepted"):
+            self.assertNotIn(banned, body)
+
+    def test_local_papers_report_no_missing_display_elements(self):
+        papers = _local_papers()
+        if not papers:
+            self.skipTest("local copyrighted validation PDFs are not present")
+        for paper in papers:
+            with self.subTest(paper=paper.name[:40]):
+                result = agu_pu.analyze_pdf(str(paper))
+                missed = [w for w in result.warnings if "no caption was matched" in w]
+                self.assertEqual(missed, [])
+
+    def test_tracked_dummy_pdf_agrees_with_its_own_latex_source(self):
+        # This used to pass by 18 words against a 183-word error, i.e. it
+        # asserted the bias was just small enough to hide.  Assert agreement
+        # instead.  The residual is inherent: the PDF has no way to honour
+        # LaTeX's "one word per inline $...$" rule, and section numbers are
+        # separate tokens in the typeset output.
         pdf = agu_pu.analyze_pdf(DUMMY_PDF)
         tex = agu_pu.analyze_latex_file(DUMMY_TEX)
-        self.assertEqual(pdf.confidence, "medium")
+        self.assertEqual((pdf.figures, pdf.tables), (tex.figures, tex.tables))
+        self.assertLess(abs(pdf.words - tex.words), 0.06 * tex.words)
         self.assertLessEqual(pdf.min_pu, tex.total_pu)
         self.assertGreaterEqual(pdf.max_pu, tex.total_pu)
+
+    def test_draft_title_page_is_not_counted(self):
+        # The AGU draft template puts the title, authors, affiliations and key
+        # points on their own page and starts the abstract on page 2.
+        pdf = agu_pu.analyze_pdf(DUMMY_PDF)
+        counted = []
+        real = agu_pu.count_tokens
+        try:
+            agu_pu.count_tokens = lambda t: (counted.append(t), real(t))[1]
+            agu_pu.analyze_pdf(DUMMY_PDF)
+        finally:
+            agu_pu.count_tokens = real
+        body = "\n".join(counted)
+        for banned in ("Key Points:", "Corresponding author",
+                       "Department of Ocean and Atmospheric Sciences"):
+            self.assertNotIn(banned, body)
+        self.assertGreater(pdf.words, 2000)
 
 
 class SilentTruncationTests(unittest.TestCase):
@@ -608,6 +677,60 @@ class PolicyAndCliTests(unittest.TestCase):
     def test_zero_words_per_cite_warns_that_citations_were_dropped(self):
         result = agu_pu.analyze_latex_file(DUMMY_TEX, words_per_cite=0)
         self.assertTrue(any("citation" in w for w in result.warnings))
+
+
+class CaptionMatchingTests(unittest.TestCase):
+    """Caption styles taken verbatim from real published AGU papers."""
+
+    def match(self, text, bold=True):
+        raw = {"lines": [{"spans": [{
+            "text": text, "font": "STIX-Bold" if bold else "STIX-Regular",
+            "flags": 16 if bold else 0,
+        }]}]}
+        block = agu_pu.PDFBlock(0, 0, (0.0, 0.0, 100.0, 10.0), text, raw)
+        return agu_pu._caption_match(block)
+
+    def test_wiley_table_caption_without_punctuation(self):
+        # GRL 2024, 10.1029/2024GL110395 -- previously counted as 0 tables.
+        match = self.match("Table 1\nProperties of the Six TGFs")
+        self.assertIsNotNone(match)
+        self.assertEqual(agu_pu._caption_identity(match), ("table", "1"))
+
+    def test_classic_figure_caption(self):
+        match = self.match("Figure 1. Map of the ALOFT detections")
+        self.assertEqual(agu_pu._caption_identity(match), ("figure", "1"))
+
+    def test_prose_reference_is_not_a_caption(self):
+        for prose in (
+            "Figure 3 demonstrates a robustness test of our method",
+            "Table 2 shows results of the MLA, including the NLL",
+            "Figure 1a shows four convective cloud systems imaged",
+            "Figure 5, Panel (a). shows compatible altitude",
+        ):
+            with self.subTest(prose=prose[:32]):
+                self.assertIsNone(self.match(prose, bold=False))
+
+    def test_panel_letters_are_one_element(self):
+        first = self.match("Figure 1a. Left panel")
+        second = self.match("Figure 1b. Right panel")
+        self.assertEqual(
+            agu_pu._caption_identity(first), agu_pu._caption_identity(second)
+        )
+
+    def test_continued_table_is_the_same_element(self):
+        first = self.match("Table 1\nSummary of 24 Flickering Gamma-Ray Flashes")
+        second = self.match("Table 1\nContinued")
+        self.assertEqual(
+            agu_pu._caption_identity(first), agu_pu._caption_identity(second)
+        )
+
+    def test_supplementary_caption_is_skipped(self):
+        match = self.match("Figure S1. Supporting figure")
+        self.assertEqual(agu_pu._caption_identity(match)[1], "S1")
+
+    def test_weak_separator_requires_bold(self):
+        self.assertIsNotNone(self.match("Table 1\nProperties", bold=True))
+        self.assertIsNone(self.match("Table 1\nProperties", bold=False))
 
 
 class InteractiveChooserTests(unittest.TestCase):

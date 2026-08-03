@@ -2,5 +2,7 @@ __pycache__/
 *.py[cod]
 tmp/
 
-# Local validation papers may be copyrighted. Never commit them.
-example/*.pdf
+# Local validation papers are copyrighted. Never commit them.
+# Both spellings, and the whole directory, so a stray file cannot slip in.
+example/
+examples/
