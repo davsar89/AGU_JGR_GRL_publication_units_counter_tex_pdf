@@ -101,11 +101,15 @@ Running `python agu_pu.py` with no argument lists the `.tex`, `.latex` and
 
 ## Accuracy and confidence
 
-The LaTeX parser supports both `agujournal2019` and the current
-[`agujournal2025` template](https://github.com/AGU-Publications/agujournal2025-latex-template).
-It strips comments before expanding includes, understands both template
-metadata styles, keeps acknowledgments and appendices, and counts only active
-figure/table environments.
+The LaTeX parser targets the `agujournal2019` class, which is bundled here and
+is what the regression fixture compiles against. It handles the metadata
+commands the
+[`agujournal2025` template](https://github.com/AGU-Publications/agujournal2025-latex-template)
+shares with it — `\authors`, `\affiliation`, `\correspondingauthor`, the
+`keypoints` and `abstract` environments — but the 2025 template is not part of
+the test suite, so treat it as supported-in-practice rather than verified. The
+parser strips comments before expanding includes, keeps acknowledgments and
+appendices, and counts only active figure/table environments.
 
 Supporting information is excluded even when it lives in the same `.tex` file:
 everything from `\supportinginfo` onwards is dropped, and floats captioned
@@ -139,21 +143,23 @@ count once. If a numbered element is referenced in the text but no caption is
 matched, that is reported as a warning rather than silently dropping a whole
 publication unit.
 
-**The LaTeX path remains the more accurate of the two**, because a PDF cannot
-reproduce LaTeX's "one word per inline `$…$`" rule and renders citations
-differently. For a threshold-critical submission use the source, or `--words`.
-
 PDF confidence levels have the following meaning:
 
-- `HIGH`: a published AGU layout, Abstract column, and References boundary were
-  recognized.
-- `MEDIUM`: an AGU draft-manuscript layout was recognized, but its wider
-  uncertainty is retained.
-- `LOW`: the layout was not recognized; use manual counts or LaTeX source for a
-  submission decision.
+| Level | Meaning | Reported band |
+|---|---|---|
+| `HIGH` | A published AGU layout was recognised, along with the abstract and the start of the references. | ±2% |
+| `MEDIUM` | An AGU draft-manuscript layout was recognised. | ±6% |
+| `LOW` | The layout was not recognised. Use the LaTeX source or manual counts. | ±15% |
 
-For a threshold-critical submission, use the LaTeX source or enter the word
-count supplied by the submission system with `--words`.
+Those bands are deliberately wider than the extraction noise alone. A typeset
+PDF does not tokenise like its source — a display equation broken into text
+fragments contributes several words instead of one, and citations and numbered
+headings render differently — so the tracked draft fixture still differs from
+its own LaTeX source by about 4%.
+
+**The LaTeX path is therefore the more accurate of the two.** For a
+threshold-critical submission, use the source, or enter the count supplied by
+the submission system with `--words`.
 
 ## Included validation material
 
@@ -185,7 +191,7 @@ Two things that calibration established, against expectation:
 Known remaining imprecision in the PDF path: a display equation split across
 several text fragments contributes a few words instead of one, and a small
 number of table cells can survive on complex layouts. Both inflate the estimate
-slightly; neither is silent, since the resulting range is reported.
+slightly, and the reported band is sized to cover them.
 
 Run all tests with:
 

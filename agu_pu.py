@@ -1723,9 +1723,16 @@ def analyze_pdf(
     # Even coordinate-aware PDFs retain small uncertainty from font encoding,
     # equation fragmentation, and caption block boundaries.
     if published_agu:
-        tolerance_rate = 0.005
+        # 0.5% would be ~25 words on a typical article, which is narrower than
+        # the error we know remains: a display equation broken into text
+        # fragments contributes several words instead of one, and typeset
+        # citations and section numbers do not tokenise like the source.
+        # Measured against its own LaTeX source, the draft fixture still
+        # differs by 4%; claiming half a percent for a published article would
+        # be precision this parser does not have.
+        tolerance_rate = 0.02
     elif manuscript_agu:
-        tolerance_rate = 0.08
+        tolerance_rate = 0.06
     else:
         tolerance_rate = 0.15
     extraction_tolerance = max(25, round(words * tolerance_rate))
